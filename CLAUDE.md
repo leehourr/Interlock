@@ -223,6 +223,13 @@ Burp Community does not ship Crawl, Active Scanner, or Collaborator. We replace 
 5. **interactsh canary names go in the HITL announcement** â€” same as `GenerateCollaboratorPayload`. Never point SSRF at live internal targets without explicit per-call approval; the canary comes first.
 6. **Auth material never in argv.** When using `-H "Authorization: ..."` or `-sf auth.yaml`, write the header/flow to a scratch file first (`chmod 600` on POSIX) and reference by path. Argv is visible to other local processes.
 
+**How to read every comparison below â€” measure with the agent in the loop.** The baseline for "does the free stack match Pro?" is **this plugin + the Claude Code agent driving**, never a human operator working by hand. Do NOT score a capability as a gap, "weakest," or "more manual" just because a human would do it slowly â€” pairing the plugin with Claude Code is the whole point, and the agent IS the automation Pro ships in software:
+- **Adaptive / novel injection** â€” the "unknown-engine" loop (read response â†’ reason â†’ next payload) is a tool-use loop; the agent is the engine, `diff_fuzz` does the structured part. CLOSED, not a manual gap.
+- **Stateful multi-step session handling** â€” the agent runs the login flow, captures tokens, re-injects via `-H` / `-sf` / `replay_history`, re-auths on expiry. It IS Pro's "session handling rules," and more flexible (it reasons about *why* a step failed). CLOSED.
+- **Scan depth per URL, triage, passive** â€” Nuclei breadth + diff_fuzz + the agent loop; `triage_nuclei` + `passive_scan_history`. CLOSED.
+
+Genuine residuals are ONLY axes where the agent is actually worse or the code is absent â€” never "a human would be slow": (1) raw parallel throughput *on the adaptive path* (agent reasoning is serial + $/step â€” but breadth-sweeping is Nuclei's fast-parallel job, so this is narrow; Pro's scanner isn't LLM-adaptive either), (2) Pro's commercial payload/confidence polish, (3) the GUI issue tree (cosmetic). Don't fall back into human-manual costing (the "takes a week" vs "done in 30 min" trap).
+
 **What this still does NOT replace:**
 
 - **Burp Scanner issue history UI** â€” Pro-only `GetScannerIssues` has no free equivalent *as a GUI*. Functionally we now exceed its triage behavior: `triage_nuclei` + the passive hook both write a single de-duplicated `verify_queue` in engagement.yaml, with per-signal hit counts, confidence tiers, and confirmed/needs-verify routing that **persists across re-scans** (dedupe_key merge). What we lose is only the click-through tree widget, not the state tracking. Read it with `read_verify_queue`.
