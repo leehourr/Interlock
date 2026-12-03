@@ -463,3 +463,193 @@ def next_phase(engagement: str) -> str | None:
         if entry.get("status") in {"pending", "in_progress", None}:
             return name
     return None
+
+
+# ---------------------------------------------------------------------------
+# Verify-queue merge — the shared sink for both the passive hook (passive.py)
+# and the Nuclei triage layer (triage.py). Both produce "candidate" dicts; this
+# layer de-duplicates them into engagement.yaml's verify_queue so the same
+# signal seen a hundred times is ONE queue item with a hit counter, not a
+# hundred rows. This is the thing Burp Pro's passive scanner does NOT do —
+# it re-raises the same issue per request and never collapses across re-scans.
+#
+# Candidate shape (both sources emit this):
+#   {type, source, host, url, path_template?, param, severity_hint,
+#    confidence, signal, evidence, status?, auto_confirmed?}
+# ---------------------------------------------------------------------------
+
+VERIFY_STATUSES = {"pending", "in_progress", "confirmed", "false_positive", "skipped"}
+# Statuses a human owns — merge never overwrites these on an existing item.
+HUMAN_OWNED_STATUSES = {"in_progress", "confirmed", "false_positive", "skipped"}
+SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+CONF_RANK = {"tentative": 0, "firm": 1, "high": 2}
+
+_VQ_ID_RE = re.compile(r"vq-(\d+)")
+# Path-segment normalizers so /users/42 and /users/99 collapse to /users/{id}.
+_NUM_SEG_RE = re.compile(r"^\d+$")
+_HEX_SEG_RE = re.compile(r"^[0-9a-fA-F]{8,}$")
+_UUID_SEG_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def path_template(url_or_path: str) -> str:
+    """Collapse a URL or path to a template: strip scheme/host/query, then
+    replace numeric / uuid / long-hex path segments with placeholders so
+    per-object URLs dedupe to one key. '/api/users/42?x=1' -> '/api/users/{id}'.
+    """
+    if not url_or_path:
+        return "/"
+    s = url_or_path
+    if "://" in s:
+        s = s.split("://", 1)[1]
+        s = "/" + s.split("/", 1)[1] if "/" in s else "/"
+    s = s.split("?", 1)[0].split("#", 1)[0]
+    if not s.startswith("/"):
+        s = "/" + s
+    out: list[str] = []
+    for seg in s.split("/"):
+        if _UUID_SEG_RE.match(seg):
+            out.append("{uuid}")
+        elif _NUM_SEG_RE.match(seg):
+            out.append("{id}")
+        elif _HEX_SEG_RE.match(seg):
+            out.append("{hex}")
+        else:
+            out.append(seg)
+    tmpl = "/".join(out)
+    return tmpl or "/"
+
+
+def dedupe_key(source: str, type_: str, host: str, ptmpl: str, param: str) -> str:
+    """Stable identity of a verify-queue item. Same key => same row, hit++."""
+    return f"{source}:{type_}:{host}:{ptmpl}:{param}"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def merge_verify_queue(
+    engagement: str,
+    candidates: list[dict[str, Any]],
+    in_scope_hosts: set[str] | None = None,
+    max_samples: int = 5,
+) -> dict[str, Any]:
+    """De-dupe `candidates` into state.verify_queue and write engagement.yaml back.
+
+    New key          -> append a row (vq-NNN), hits=1.
+    Existing key     -> hits++, last_seen=now, upgrade severity/confidence if the
+                        new sighting is stronger, add a sample URL (capped),
+                        but NEVER overwrite a human-owned status.
+    Out-of-scope host -> dropped (defense in depth; scanners should be scoped
+                        already, but untrusted output is filtered here too).
+
+    Returns a summary dict with new/updated/skipped counts.
+    """
+    scope = in_scope_hosts if in_scope_hosts is not None else safety.SCOPE_HOSTS
+    state = read_state(engagement)
+    queue = state.get("verify_queue")
+    if not isinstance(queue, list):
+        queue = []
+
+    by_key: dict[str, dict[str, Any]] = {}
+    max_id = 0
+    for item in queue:
+        if not isinstance(item, dict):
+            continue
+        k = item.get("dedupe_key")
+        if k:
+            by_key[k] = item
+        m = _VQ_ID_RE.search(str(item.get("id", "")))
+        if m:
+            max_id = max(max_id, int(m.group(1)))
+
+    new = updated = skipped_oos = 0
+    now = _now()
+    for c in candidates:
+        host = (c.get("host") or "").strip()
+        if host and scope and host not in scope:
+            skipped_oos += 1
+            continue
+        ptmpl = c.get("path_template") or path_template(c.get("url", ""))
+        param = c.get("param", "") or ""
+        key = dedupe_key(c["source"], c["type"], host, ptmpl, param)
+        existing = by_key.get(key)
+        if existing is not None:
+            existing["hits"] = int(existing.get("hits", 1)) + 1
+            existing["last_seen"] = now
+            if SEV_RANK.get(c.get("severity_hint", ""), -1) > SEV_RANK.get(
+                existing.get("severity_hint", ""), -1
+            ):
+                existing["severity_hint"] = c["severity_hint"]
+            if CONF_RANK.get(c.get("confidence", ""), -1) > CONF_RANK.get(
+                existing.get("confidence", ""), -1
+            ):
+                existing["confidence"] = c["confidence"]
+            samples = existing.setdefault("samples", [])
+            url = c.get("url")
+            if url and url not in samples and len(samples) < max_samples:
+                samples.append(url)
+            updated += 1
+        else:
+            max_id += 1
+            status = c.get("status", "pending")
+            if status not in VERIFY_STATUSES:
+                status = "pending"
+            row: dict[str, Any] = {
+                "id": f"vq-{max_id:03d}",
+                "type": c["type"],
+                "source": c["source"],
+                "host": host,
+                "url": c.get("url"),
+                "path_template": ptmpl,
+                "param": param,
+                "severity_hint": c.get("severity_hint", "info"),
+                "confidence": c.get("confidence", "tentative"),
+                "signal": c.get("signal", ""),
+                "evidence": c.get("evidence", ""),
+                "detected_by": c["source"],
+                "status": status,
+                "dedupe_key": key,
+                "hits": 1,
+                "first_seen": now,
+                "last_seen": now,
+                "samples": [c["url"]] if c.get("url") else [],
+                "finding": None,
+            }
+            if c.get("auto_confirmed"):
+                row["auto_confirmed"] = True
+            queue.append(row)
+            by_key[key] = row
+            new += 1
+
+    state["verify_queue"] = queue
+    path = _state_path(engagement)
+    path.write_text(
+        yaml.safe_dump(state, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    return {
+        "new": new,
+        "updated": updated,
+        "skipped_out_of_scope": skipped_oos,
+        "queue_size": len(queue),
+    }
+
+
+def read_verify_queue(
+    engagement: str, status: str = "", source: str = ""
+) -> list[dict[str, Any]]:
+    """Return verify_queue rows, optionally filtered by status and/or source."""
+    state = read_state(engagement)
+    queue = state.get("verify_queue")
+    if not isinstance(queue, list):
+        return []
+    out = [x for x in queue if isinstance(x, dict)]
+    if status:
+        out = [x for x in out if x.get("status") == status]
+    if source:
+        out = [x for x in out if x.get("source") == source]
+    return out

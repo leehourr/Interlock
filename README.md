@@ -122,6 +122,7 @@ Surface map (endpoints, auth boundary, hidden params, threat model). Passive onl
   - `katana -headless -system-chrome` second pass for JS-rendered SPA routes
   - **Param Miner** (BApp, GUI handoff) for hidden headers / cache-key params
   - Burp proxy history reads via `get_proxy_http_history_regex` for passive endpoint discovery
+  - `passive_scan_history` — read-only passive hook over proxy history; auto-flags reflected input, SQL errors, leaked secrets, weak cookies, missing headers, CORS, open-redirect, IDOR-shaped URLs into `verify_queue` (de-duplicated, incremental — safe to re-run after each browse)
 - **Writes:** `verify_queue`, threat-model notes in `engagement.yaml`
 
 ### 2 · Auth — `/pentest-auth <slug>`
@@ -160,7 +161,8 @@ SQLi (error + blind), reflected/stored XSS, SSRF via interactsh canary, HTTP met
   - `interactsh-client` for SSRF / blind-XSS canary (OOB confirmation)
   - `tools/diff_fuzz.py` — in-repo Backslash-Powered Scanner stand-in for novel SSTI / expression-language / custom-parser escapes
   - **Turbo Intruder** (BApp, GUI) for single-packet HTTP/2 race attacks (TOCTOU, coupon replay, MFA race)
-  - `send_http1_request` / `create_repeater_tab` for byte-level verification of anything Nuclei flags "tentative"
+  - `triage_nuclei` — false-positive + noise filter over `nuclei -jsonl`: drops the noise denylist + info floor, dedupes by (template-id, host) across re-runs, routes OOB/high-signal hits to `confirmed` and the rest to `needs_verify` in `verify_queue`
+  - `send_http1_request` / `create_repeater_tab` for byte-level verification of anything triage routes to `needs_verify`
 - **Writes:** findings
 
 ### 5 · Roundout — `/pentest-roundout <slug>`
@@ -190,10 +192,10 @@ Assemble the English draft from per-finding markdown, hand off for bilingual del
 | Command | Phase | Primary tools | Prereq |
 |---------|-------|---------------|--------|
 | `/pentest-start` | 0 · Bootstrap | file writes only | — |
-| `/pentest-recon` | 1 · Recon | katana (fast + headless), Param Miner, proxy history | start |
+| `/pentest-recon` | 1 · Recon | katana (fast + headless), Param Miner, proxy history, passive_scan_history | start |
 | `/pentest-auth` | 2 · Auth | send_http1 · repeater · intruder · Base64 (JWT) · replay_history | recon |
 | `/pentest-access` | 3 · Access | send_http1 (swapped session), repeater, Autorize (passive) | auth |
-| `/pentest-inject` | 4 · Inject | nuclei (fast + headless + auth), interactsh, diff_fuzz, Turbo Intruder | access |
+| `/pentest-inject` | 4 · Inject | nuclei (fast + headless + auth), triage_nuclei, interactsh, diff_fuzz, Turbo Intruder | access |
 | `/pentest-roundout` | 5 · Roundout | nuclei (misconfig/exposures), Retire.js / SVS, testssl.sh | inject |
 | `/pentest-report` | 6 · Report | file reads, save_finding, write_report | roundout |
 

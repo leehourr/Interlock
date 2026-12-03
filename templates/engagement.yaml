@@ -71,18 +71,43 @@ phases:
     notes: null
 
 # ---------------------------------------------------------------------------
-# Verify queue — items surfaced by recon/crawl/baseline that need targeted
-# follow-up (repeater, intruder, manual). Drained during the `verify` phase.
+# Nuclei triage noise denylist — template-ids triage_nuclei drops on top of its
+# built-in defaults. Teach it what's noise for THIS target once; re-runs honor
+# it. Built-in defaults already cover tech-detect, TLS/ssl info, waf-detect,
+# http-missing-security-headers (roundout owns headers), etc.
+# ---------------------------------------------------------------------------
+nuclei_noise: []
+#  - custom-banner-template
+#  - vendor-specific-info-check
+
+# ---------------------------------------------------------------------------
+# Verify queue — items surfaced by recon/crawl/baseline/passive/nuclei that
+# need targeted follow-up (repeater, intruder, manual). Drained during the
+# `verify` phase. The passive hook (passive_scan_history) and nuclei triage
+# (triage_nuclei) both write here, de-duplicated by `dedupe_key` so one signal
+# seen N times is ONE row with hits=N — never N rows.
 # ---------------------------------------------------------------------------
 verify_queue:
   # - id: vq-001
-  #   type: sqli                 # sqli | xss | idor | ssrf | auth | ...
-  #   url: https://api.acme.test/v1/search
+  #   type: sqli                 # sqli | xss | idor | ssrf | cors | <nuclei-template-id> | ...
+  #   source: passive_hook       # passive_hook | nuclei | manual
+  #   host: api.acme.test
+  #   url: https://api.acme.test/v1/search?q='   # a sample sighting
+  #   path_template: /v1/search  # per-object ids collapsed (/users/{id})
   #   param: q
   #   severity_hint: high
-  #   detected_by: baseline_scan # recon | crawl | baseline_scan | manual
+  #   confidence: firm           # tentative | firm | high
+  #   signal: "SQL engine error string in response body"
+  #   evidence: "...short redacted snippet..."
+  #   detected_by: passive_hook
   #   status: pending            # pending | in_progress | confirmed | false_positive | skipped
-  #   finding: null              # filename once a finding is written
+  #   dedupe_key: "passive_hook:sqli:api.acme.test:/v1/search:q"
+  #   hits: 3                     # times this signal was seen
+  #   first_seen: 2026-11-14T...  # ISO8601 UTC
+  #   last_seen: 2026-11-14T...
+  #   samples: []                 # up to 5 distinct sighting URLs
+  #   auto_confirmed: true        # (nuclei only) OOB/high-signal hit
+  #   finding: null               # filename once a finding is written
 
 # ---------------------------------------------------------------------------
 # Findings written — mirrors files on disk; keeps a flat index for resume.
