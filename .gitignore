@@ -23,3 +23,7 @@ docs/
 .agents/
 .claude/skills/
 skills-lock.json
+
+# Local MCP config — copy from .mcp.json.example. The plugin declares its own
+# server in .claude-plugin/plugin.json.
+.mcp.json

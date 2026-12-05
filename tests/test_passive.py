@@ -6,7 +6,6 @@ against a tmp engagement.
 """
 from __future__ import annotations
 
-import importlib
 
 import pytest
 

@@ -1,10 +1,10 @@
-"""burp-conductor CLI — admin subcommands for the plugin.
+"""Interlock CLI — admin subcommands for the plugin.
 
 Subcommands:
   install-skills   Copy .claude/commands/pentest-*.md into ~/.claude/commands/
                    so the slash commands resolve from any directory.
 
-Not for the MCP server itself — that's `burp-stdio`.
+Not for the MCP server itself — that's `interlock-stdio`.
 """
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def cmd_install_skills(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="burp-conductor")
+    parser = argparse.ArgumentParser(prog="interlock")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_install = sub.add_parser(

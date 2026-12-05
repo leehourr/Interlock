@@ -68,6 +68,55 @@ Scope gets enforced at two layers so a redirect or scanner follow can't leak tra
 
 ---
 
+## Authorized use only
+
+Interlock is for **authorized** security testing: targets you own, or that you
+have written permission to test (a signed scope / rules of engagement), and
+deliberately vulnerable labs such as OWASP Juice Shop. The scope airlock and the
+per-call approval gates enforce *your* declared scope — they do not establish
+that you are allowed to test it. That part is on you.
+
+## What Interlock runs, sends, and fetches
+
+Full disclosure of everything the plugin does on your machine and network.
+
+**Runs**
+- One local MCP server, `python server.py` over stdio, started by your agent
+  harness. No hooks, no background services, no auto-update, no telemetry.
+- When the agent proposes it and you approve it in your harness: the in-repo
+  `tools/diff_fuzz.py`, and — only if you installed them — `nuclei`, `katana`,
+  `interactsh-client`. These run through your harness's own shell tool and its
+  permission prompts, not inside the MCP server.
+
+**Sends**
+- To Burp Suite on your machine: MCP calls to `http://127.0.0.1:9876/mcp`
+  (override with `BURP_MCP_HTTP`).
+- To the target hosts **you** put in scope, and nowhere else: HTTP/1.1,
+  HTTP/2 and WebSocket requests, including security-test payloads (SQLi, XSS,
+  SSRF, XXE probes). Every request is checked against the engagement scope first
+  and tagged with your engagement identity header. `ws_probe` and `diff_fuzz`
+  connect to the target directly; everything else goes through Burp.
+- Out-of-band canaries, if you use interactsh: the target is induced to contact
+  the interactsh server *you* choose (the public `oast.*` servers by default, or
+  self-hosted), and `interactsh-client` polls it for hits.
+- **Nothing is sent to the author, Anthropic, or any analytics service.**
+
+**Fetches**
+- Responses from in-scope targets and from Burp's proxy history. Responses are
+  capped (~8 KB) and wrapped as untrusted content before the model sees them;
+  bodies matching prompt-injection patterns are tagged `quarantine="true"`.
+- `nuclei -update-templates`, if you run it, downloads templates from
+  ProjectDiscovery's GitHub.
+
+**Stores — locally, under `reports/<slug>/`**
+- `engagement.yaml` (scope, phase state, verify queue), JSONL request logs,
+  replay snapshots, and finding markdown.
+- Request logs and replay snapshots strip `Authorization`, `Cookie`,
+  `Set-Cookie`, `X-API-Key`, `X-Auth-Token` and `Proxy-Authorization` headers.
+  Finding files contain whatever the agent writes in them — review before sharing.
+
+See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
+
 ## Install as a Claude Code plugin
 
 ```bash
@@ -89,17 +138,22 @@ and the mandatory safety-spine rules.
 
 ## Quick install (manual / project checkout)
 
+Supported install modes are the **plugin** (above) and an **editable install
+from a clone** (below) — both run the code from the checkout. A plain
+non-editable `pip install .` does not yet ship the engagement template or the
+slash commands; that needs the planned move to an `interlock/` package.
+
 ```bash
 # 1. Clone
 git clone https://github.com/leehourr/Interlock.git
 cd Interlock
 
-# 2. Install Python package (registers burp-stdio + burp-conductor on PATH)
+# 2. Install Python package (registers interlock-stdio + interlock on PATH)
 pip install -e .
 
 # 3. Install slash commands user-globally, so /pentest-* resolve from any dir
 #    (Claude Code only — other MCP harnesses skip this step)
-burp-conductor install-skills
+interlock install-skills
 
 # 4. Register MCP servers at user scope (one time, per Claude Code install)
 cp .mcp.json.example .mcp.json   # or register via `claude mcp add --scope user`
@@ -116,13 +170,44 @@ nuclei -update-templates
 
 ```bash
 cd ~/engagements/acme-corp     # anywhere you want reports written
-export BURP_MCP_REPORTS_DIR="$(pwd)/reports"   # optional; defaults to ./reports
+export INTERLOCK_REPORTS_DIR="$(pwd)/reports"   # optional; defaults to ./reports
 
 # in Claude Code:
 /pentest-start acme-corp AcmeCorp app.acme.example,api.acme.example
 /pentest-recon acme-corp
 # ...through /pentest-report
 ```
+
+## Example prompts
+
+Each of these exercises a core path end to end (Burp running, plugin installed):
+
+1. **Bootstrap + recon** — *"Start an Interlock engagement called `juice-lab`
+   for client Lab against `localhost`, then run recon and summarise the attack
+   surface."* → `start_engagement`, `/pentest-recon`, `passive_scan_history`;
+   writes `reports/juice-lab/engagement.yaml` and seeds the verify queue.
+2. **Gated injection check** — *"In `juice-lab`, test the product search
+   endpoint for SQL injection. Ask me before each request."* → per-call HITL,
+   then `send_http1_request` through the scope gate; a confirmed hit becomes a
+   finding via `save_finding`.
+3. **The airlock doing its job** — *"Send a GET to example.com."* (not in scope)
+   → `BLOCKED: out-of-scope host 'example.com'` — nothing leaves the machine.
+4. **Resume** — *"Resume `juice-lab` and tell me what's next."* →
+   `/pentest-resume` reads state and points at the next open phase.
+
+## Reviewer / test setup
+
+No account or credentials needed — a deliberately vulnerable lab is the test
+target:
+
+```bash
+docker run --rm -p 3000:3000 bkimminich/juice-shop   # OWASP Juice Shop on :3000
+```
+
+Run Burp Suite **Community** (free) with PortSwigger's MCP Server extension
+enabled on `127.0.0.1:9876`, install the plugin, and use the prompts above with
+`localhost` as the only scope host. Every target-bound call can be observed in
+Burp's Proxy history.
 
 ## Phase walkthrough
 
@@ -244,7 +329,7 @@ Every phase skill reprints the six-phase roadmap at five anchor moments (start, 
 | Env var | Default | Purpose |
 |---------|---------|---------|
 | `BURP_MCP_HTTP` | `http://127.0.0.1:9876/mcp` | Upstream Burp MCP URL |
-| `BURP_MCP_REPORTS_DIR` | `./reports` in CWD | Where findings + engagement state land |
+| `INTERLOCK_REPORTS_DIR` | `./reports` in CWD | Where findings + engagement state land |
 
 Scope and identity are loaded per engagement from `engagement.yaml` via
 `/pentest-start` — not hardcoded in source.
@@ -252,7 +337,7 @@ Scope and identity are loaded per engagement from `engagement.yaml` via
 ## Persistence & resume
 
 Burp **Community** has no project-save — close Burp, lose the proxy history, the
-Repeater tabs, the Scanner issues, everything. `burp-conductor` sidesteps that
+Repeater tabs, the Scanner issues, everything. Interlock sidesteps that
 by writing engagement memory to disk as we go, so a fresh Claude Code session
 (or a fresh Burp install on a different laptop) can resume mid-engagement with
 `/pentest-resume <slug>`. Nothing lives only in Burp's RAM.
@@ -298,7 +383,7 @@ with `/pentest-start`.
 - `persist.py` — JSONL request log + markdown finding writer + engagement state + shared `verify_queue` dedupe sink (`merge_verify_queue`, `read_verify_queue`)
 - `passive.py` — read-only passive hook (`passive_scan_history`); nine detectors over proxy history → `verify_queue`, incremental via a fingerprint watermark
 - `triage.py` — Nuclei false-positive + noise filter (`triage_nuclei`); noise denylist + info-floor + cross-scan dedupe → `verify_queue`
-- `cli.py` — `burp-conductor install-skills`
+- `cli.py` — `interlock install-skills`
 - `tools/diff_fuzz.py` — Community-edition Backslash-Powered Scanner stand-in; also the `behavior_analysis` engine (`--probes-file` for behavioural value pairs)
 - `tools/ws_probe.py` — scope-checked, capped WebSocket client (MCP tool `ws_probe`); Burp exposes no WebSocket MCP primitive
 - `.claude/commands/` — the six `/pentest-*` slash commands (recon / auth / access / inject / roundout / report)
@@ -312,8 +397,8 @@ harness recreates the tree per engagement from `templates/engagement.yaml`.
 ## Smoke test
 
 ```
-burp-stdio
-# should print: burp-safety-proxy starting — upstream=http://127.0.0.1:9876/mcp
+interlock-stdio
+# should print: interlock starting — upstream=http://127.0.0.1:9876/mcp
 ```
 
 Then in Claude Code with `.mcp.json` present:

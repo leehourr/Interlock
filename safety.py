@@ -33,7 +33,7 @@ IDENTITY_HEADER_VALUE: str | None = None
 # means the harness runs from any engagement folder — clone-and-go, no
 # machine-specific absolute paths.
 REPORTS_ROOT = Path(
-    os.environ.get("BURP_MCP_REPORTS_DIR") or (Path.cwd() / "reports")
+    os.environ.get("INTERLOCK_REPORTS_DIR") or os.environ.get("BURP_MCP_REPORTS_DIR") or (Path.cwd() / "reports")
 ).resolve()
 RESPONSE_CAP_BYTES = 8 * 1024  # ~8 KB
 
@@ -118,12 +118,19 @@ def inject_identity_into_raw(raw_request: str) -> str:
     marker = f"{IDENTITY_HEADER_NAME}:".lower()
     if marker in raw_request.lower():
         return raw_request
-    header_line = f"{IDENTITY_HEADER_NAME}: {IDENTITY_HEADER_VALUE}\r\n"
-    # Insert after the first \r\n (end of request line) so it sits above Host.
-    idx = raw_request.find("\r\n")
+    # Insert after the end of the request line so it sits above Host. Agents
+    # often hand over LF-only requests (Burp normalizes them to CRLF upstream),
+    # so fall back to "\n" rather than silently skipping the tag.
+    eol = "\r\n"
+    idx = raw_request.find(eol)
     if idx < 0:
-        return raw_request
-    return raw_request[: idx + 2] + header_line + raw_request[idx + 2 :]
+        eol = "\n"
+        idx = raw_request.find(eol)
+        if idx < 0:
+            return raw_request
+    header_line = f"{IDENTITY_HEADER_NAME}: {IDENTITY_HEADER_VALUE}{eol}"
+    cut = idx + len(eol)
+    return raw_request[:cut] + header_line + raw_request[cut:]
 
 
 def host_of(url: str) -> str | None:
@@ -142,6 +149,19 @@ def check_in_scope(url: str) -> None:
         raise SafetyBlock(
             f"out-of-scope host {host!r} — add to SCOPE_HOSTS to allow"
         )
+
+
+def check_host_in_scope(host: str) -> None:
+    """(1) Scope gate for tools that carry a bare hostname instead of a URL —
+    Burp's send_http1/2_request, create_repeater_tab and send_to_intruder all
+    take `targetHostname`. Exact, case-insensitive match against SCOPE_HOSTS
+    with no URL parsing, so nothing like 'evil.com/@target' can smuggle past.
+    The port belongs in targetPort, so 'target:443' is rejected too."""
+    h = (host or "").strip().lower()
+    if not h or any(c in h for c in "/@?# \r\n\t"):
+        raise SafetyBlock(f"invalid targetHostname: {host!r}")
+    if h not in {s.lower() for s in SCOPE_HOSTS}:
+        raise SafetyBlock(f"out-of-scope host {h!r} — add to SCOPE_HOSTS to allow")
 
 
 def is_in_scope(url: str) -> bool:

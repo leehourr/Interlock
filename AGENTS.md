@@ -43,14 +43,15 @@ need only the Python deps + a running Burp. The Go CLIs are additive.
 - **Claude Code (plugin):** `claude plugin marketplace add leehourr/Interlock`
   then `claude plugin install interlock@leehourr`. Slash commands load as
   `/pentest-*`; the MCP server launches from the plugin root.
-- **Claude Code (project checkout):** open the repo; it reads `.mcp.json` and
-  `.claude/commands/` directly. Requires `burp-stdio` on PATH (`pip install -e .`).
+- **Claude Code (project checkout):** `cp .mcp.json.example .mcp.json`, then
+  open the repo; it reads `.mcp.json` and `.claude/commands/` directly. Requires
+  `interlock-stdio` on PATH (`pip install -e .`).
 - **Codex:** add to `~/.codex/config.toml` (or project `.codex/config.toml`,
   trusted):
   ```toml
-  [mcp_servers.burp-conductor]
+  [mcp_servers.interlock]
   command = "python"
-  args = ["/abs/path/to/burp-conductor/server.py"]
+  args = ["/abs/path/to/Interlock/server.py"]
   env_vars = ["BURP_MCP_HTTP"]
   ```
   Codex has no slash commands — drive the phase workflow from the sections below

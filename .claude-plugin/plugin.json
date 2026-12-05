@@ -3,14 +3,19 @@
   "displayName": "Interlock",
   "version": "0.1.0",
   "description": "A safety-gated harness that drives Burp and an open-source scanner stack (Katana, Nuclei, interactsh, diff_fuzz) through a six-phase web-app engagement — scope, HITL, and auth-scrub on every call.",
-  "author": { "name": "Lyhour Hour" },
+  "author": { "name": "Leang Lyhour", "url": "https://github.com/leehourr" },
   "license": "MIT",
   "homepage": "https://github.com/leehourr/Interlock",
   "repository": "https://github.com/leehourr/Interlock",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/leehourr/Interlock#readme",
+  "supportUrl": "https://github.com/leehourr/Interlock/issues",
+  "privacyPolicyUrl": "https://github.com/leehourr/Interlock/blob/main/PRIVACY.md",
   "keywords": ["security", "pentest", "burp", "mcp", "owasp", "web-security"],
+  "network": { "hosts": ["127.0.0.1", "localhost"] },
   "commands": "./.claude/commands",
   "mcpServers": {
-    "burp-stdio": {
+    "interlock": {
       "command": "python",
       "args": ["${CLAUDE_PLUGIN_ROOT}/server.py"],
       "env": { "BURP_MCP_HTTP": "http://127.0.0.1:9876/mcp" }

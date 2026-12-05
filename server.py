@@ -1,16 +1,16 @@
-"""Burp MCP harness — stdio MCP server that interposes on PortSwigger's
-official Burp MCP extension (SSE at 127.0.0.1:9876) and applies the lean-v3
-safety spine from safety.py.
+"""Interlock — stdio MCP server that interposes on PortSwigger's official Burp
+MCP extension (streamable HTTP at 127.0.0.1:9876) and applies the safety spine
+from safety.py.
 
 Claude Code / Codex connects to THIS server over stdio. This server forwards
-tool calls to the upstream SSE server after safety checks, and wraps responses
-on the way back.
+tool calls to the upstream Burp MCP server after safety checks, and wraps
+responses on the way back.
 
-Run:  python D:\\Work\\burp-mcp\\server.py
+Run:  interlock-stdio        (after `pip install -e .`)
+  or: python server.py       (from the repo / plugin root)
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import sys
@@ -20,20 +20,66 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 import passive
 import persist
 import safety
 import triage
 
-# tools/ is a script dir, not an installed package — put it on the path so the
-# WebSocket probe (our own client, like tools/diff_fuzz.py) imports cleanly.
-sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
-import ws_probe as ws_probe_mod  # noqa: E402
+from tools import ws_probe as ws_probe_mod
 
 UPSTREAM_MCP = os.environ.get("BURP_MCP_HTTP", "http://127.0.0.1:9876/mcp")
 
-mcp = MCPServer("burp-safety-proxy")
+mcp = MCPServer("interlock")
+
+# Tool annotations — Anthropic Software Directory Policy 5E requires every tool
+# to carry title + readOnlyHint + destructiveHint. Hints are conservative:
+# anything that sends traffic to a target is open-world and not read-only;
+# anything that can send an arbitrary method/payload, replay requests, or
+# overwrite a local file is marked destructive.
+#   name: (title, read_only, destructive, idempotent, open_world)
+_TOOL_META: dict[str, tuple[str, bool, bool, bool, bool]] = {
+    "list_upstream_tools":  ("List Burp MCP tools + HITL drift check",            True,  False, True,  False),
+    "http_get":             ("Scope-checked GET via Burp",                        False, False, True,  True),
+    "send_http1_request":   ("Send HTTP/1.1 request (scope-gated)",               False, True,  False, True),
+    "send_http2_request":   ("Send HTTP/2 request (scope-gated)",                 False, True,  False, True),
+    "create_repeater_tab":  ("Open Burp Repeater tab (scope-gated)",              False, False, False, False),
+    "send_to_intruder":     ("Load request into Burp Intruder (scope-gated)",     False, False, False, False),
+    "get_proxy_history":    ("Read Burp proxy history",                           True,  False, True,  False),
+    "checkpoint_history":   ("Snapshot proxy history to disk",                    False, False, False, False),
+    "replay_history":       ("Replay checkpointed history (scope-filtered batch)", False, True,  False, True),
+    "ws_probe":             ("WebSocket probe (scope-gated)",                     False, True,  False, True),
+    "passive_scan_history": ("Passive scan of proxy history",                     False, False, True,  False),
+    "triage_nuclei":        ("Triage Nuclei output into verify queue",            False, False, True,  False),
+    "read_verify_queue":    ("Read verify queue",                                 True,  False, True,  False),
+    "write_report":         ("Write report file (confined to reports/)",          False, True,  True,  False),
+    "log_request":          ("Append request to engagement log",                  False, False, False, False),
+    "save_finding":         ("Save finding markdown",                             False, True,  True,  False),
+    "start_engagement":     ("Start engagement",                                  False, False, False, False),
+    "read_engagement":      ("Read engagement state",                             True,  False, True,  False),
+    "list_engagements":     ("List engagements",                                  True,  False, True,  False),
+    "advance_phase":        ("Update engagement phase state",                     False, False, True,  False),
+    "next_phase":           ("Next open phase",                                   True,  False, True,  False),
+    "load_scope":           ("Load engagement scope into session",                False, False, True,  False),
+}
+
+
+def _tool(name: str):
+    """@mcp.tool() with the title + annotations from _TOOL_META."""
+    title, read_only, destructive, idempotent, open_world = _TOOL_META[name]
+    return mcp.tool(
+        name=name,
+        title=title,
+        annotations=ToolAnnotations(
+            title=title,
+            read_only_hint=read_only,
+            destructive_hint=destructive,
+            idempotent_hint=idempotent,
+            open_world_hint=open_world,
+        ),
+    )
+
 
 # ----- Upstream client -------------------------------------------------------
 # PortSwigger's extension uses Streamable HTTP MCP transport (MCP 2025-03).
@@ -60,7 +106,7 @@ async def upstream_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 # enumerates upstream tools and generates a safe wrapper per tool.
 
 
-@mcp.tool()
+@_tool("list_upstream_tools")
 async def list_upstream_tools() -> str:
     """List tools advertised by the upstream PortSwigger Burp MCP server.
 
@@ -96,7 +142,7 @@ async def list_upstream_tools() -> str:
     return json.dumps(report, indent=2)
 
 
-@mcp.tool()
+@_tool("http_get")
 async def http_get(url: str) -> str:
     """Issue a GET via Burp's proxy. In-scope only. Response is capped and spotlighted.
 
@@ -138,7 +184,135 @@ async def http_get(url: str) -> str:
     return f"[{tag}] " + wrapped.decode("utf-8", errors="replace")
 
 
-@mcp.tool()
+# ----- Gated passthroughs for Burp's traffic tools ---------------------------
+# Same names and parameters as PortSwigger's tools (Tools.kt: SendHttp1Request,
+# SendHttp2Request, CreateRepeaterTab, SendToIntruder), so the phase skills call
+# them unchanged — but every call now crosses the safety spine: exact-host scope
+# gate, port sanity, identity header, spotlight-wrapped response. Upstream tools
+# NOT wrapped here are unreachable by design (default-deny): there is no direct
+# connection to Burp's MCP server in .mcp.json.
+
+
+def _spotlight(result: dict[str, Any]) -> str:
+    body = json.dumps(result.get("content", result)).encode("utf-8", errors="replace")
+    wrapped, quarantined = safety.spotlight_wrap(body)
+    tag = "QUARANTINED" if quarantined else "OK"
+    return f"[{tag}] " + wrapped.decode("utf-8", errors="replace")
+
+
+def _gate_target(targetHostname: str, targetPort: int) -> str | None:
+    """Scope + port gate shared by every traffic tool. Returns a BLOCKED
+    message, or None when the call may proceed."""
+    try:
+        safety.check_host_in_scope(targetHostname)
+    except safety.SafetyBlock as e:
+        return f"BLOCKED: {e}"
+    if isinstance(targetPort, bool) or not isinstance(targetPort, int) or not 1 <= targetPort <= 65535:
+        return f"BLOCKED: invalid targetPort {targetPort!r}"
+    return None
+
+
+async def _forward(tool: str, args: dict[str, Any]) -> str:
+    try:
+        result = await upstream_call(tool, args)
+    except Exception as e:
+        return f"UPSTREAM ERROR: {e}"
+    return _spotlight(result)
+
+
+@_tool("send_http1_request")
+async def send_http1_request(
+    content: str, targetHostname: str, targetPort: int, usesHttps: bool
+) -> str:
+    """Send a raw HTTP/1.1 request through Burp. PER-CALL HITL: announce target +
+    payload shape and wait for an explicit go before calling.
+
+    Scope-gated passthrough to PortSwigger's tool of the same name:
+    targetHostname must exactly match an in-scope host (port goes in targetPort),
+    the engagement identity header is injected, and the response is capped and
+    spotlight-wrapped. `content` is the full raw request (CRLF or LF).
+    """
+    if blocked := _gate_target(targetHostname, targetPort):
+        return blocked
+    return await _forward("send_http1_request", {
+        "content": safety.inject_identity_into_raw(content),
+        "targetHostname": targetHostname.strip(),
+        "targetPort": targetPort,
+        "usesHttps": usesHttps,
+    })
+
+
+@_tool("send_http2_request")
+async def send_http2_request(
+    pseudoHeaders: dict[str, str],
+    headers: dict[str, str],
+    requestBody: str,
+    targetHostname: str,
+    targetPort: int,
+    usesHttps: bool,
+) -> str:
+    """Send an HTTP/2 request through Burp. PER-CALL HITL: announce target +
+    payload shape and wait for an explicit go before calling.
+
+    Scope-gated passthrough. pseudoHeaders like {"method": "GET", "path": "/"}
+    (Burp adds the ':' prefix); headers is a name→value map — never put headers
+    in requestBody. Identity header added; response spotlight-wrapped.
+    """
+    if blocked := _gate_target(targetHostname, targetPort):
+        return blocked
+    hdrs = dict(headers or {})
+    name, value = safety.IDENTITY_HEADER_NAME, safety.IDENTITY_HEADER_VALUE
+    if name and value and not any(k.lower() == name.lower() for k in hdrs):
+        hdrs[name.lower()] = value
+    return await _forward("send_http2_request", {
+        "pseudoHeaders": dict(pseudoHeaders or {}),
+        "headers": hdrs,
+        "requestBody": requestBody,
+        "targetHostname": targetHostname.strip(),
+        "targetPort": targetPort,
+        "usesHttps": usesHttps,
+    })
+
+
+@_tool("create_repeater_tab")
+async def create_repeater_tab(
+    content: str, targetHostname: str, targetPort: int, usesHttps: bool, tabName: str = ""
+) -> str:
+    """Open a Burp Repeater tab with a raw HTTP/1.1 request (the human sends it
+    from the GUI). PER-CALL HITL. Scope-gated: the tab can only target an
+    in-scope host; identity header injected.
+    """
+    if blocked := _gate_target(targetHostname, targetPort):
+        return blocked
+    return await _forward("create_repeater_tab", {
+        "tabName": tabName or None,
+        "content": safety.inject_identity_into_raw(content),
+        "targetHostname": targetHostname.strip(),
+        "targetPort": targetPort,
+        "usesHttps": usesHttps,
+    })
+
+
+@_tool("send_to_intruder")
+async def send_to_intruder(
+    content: str, targetHostname: str, targetPort: int, usesHttps: bool, tabName: str = ""
+) -> str:
+    """Load a raw HTTP/1.1 request into Burp Intruder (the human configures and
+    starts the attack in the GUI). PER-CALL HITL. Scope-gated; identity header
+    injected.
+    """
+    if blocked := _gate_target(targetHostname, targetPort):
+        return blocked
+    return await _forward("send_to_intruder", {
+        "tabName": tabName or None,
+        "content": safety.inject_identity_into_raw(content),
+        "targetHostname": targetHostname.strip(),
+        "targetPort": targetPort,
+        "usesHttps": usesHttps,
+    })
+
+
+@_tool("get_proxy_history")
 async def get_proxy_history(limit: int = 50, pattern: str = "") -> str:
     """Pull Burp proxy HTTP history. Optionally filter by URL pattern (regex).
     Use after passive browsing in Burp's embedded browser to inspect captured traffic.
@@ -197,7 +371,7 @@ def _extract_history_items(result: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
-@mcp.tool()
+@_tool("checkpoint_history")
 async def checkpoint_history(
     slug: str,
     regex: str = ".*",
@@ -263,7 +437,7 @@ async def checkpoint_history(
     )
 
 
-@mcp.tool()
+@_tool("replay_history")
 async def replay_history(
     slug: str,
     file: str = "",
@@ -340,7 +514,7 @@ async def replay_history(
     )
 
 
-@mcp.tool()
+@_tool("ws_probe")
 async def ws_probe(
     url: str,
     messages_json: str = "[]",
@@ -380,7 +554,7 @@ async def ws_probe(
     return json.dumps(result, indent=2)
 
 
-@mcp.tool()
+@_tool("passive_scan_history")
 async def passive_scan_history(
     engagement: str,
     regex: str = ".*",
@@ -445,7 +619,7 @@ async def passive_scan_history(
     )
 
 
-@mcp.tool()
+@_tool("triage_nuclei")
 async def triage_nuclei(
     engagement: str,
     file: str,
@@ -489,7 +663,7 @@ async def triage_nuclei(
     return json.dumps({"triage": stats, "verify_queue": merge}, indent=2)
 
 
-@mcp.tool()
+@_tool("read_verify_queue")
 async def read_verify_queue(
     engagement: str, status: str = "", source: str = ""
 ) -> str:
@@ -504,7 +678,7 @@ async def read_verify_queue(
     return json.dumps({"count": len(rows), "items": rows}, indent=2, default=str)
 
 
-@mcp.tool()
+@_tool("write_report")
 async def write_report(filename: str, content: str) -> str:
     """Write a report file. Confined under REPORTS_ROOT."""
     try:
@@ -519,7 +693,7 @@ async def write_report(filename: str, content: str) -> str:
     return f"wrote {path}"
 
 
-@mcp.tool()
+@_tool("log_request")
 async def log_request(
     method: str,
     url: str,
@@ -531,7 +705,7 @@ async def log_request(
     return persist.log_request(method, url, status, request_bytes, response_bytes)
 
 
-@mcp.tool()
+@_tool("save_finding")
 async def save_finding(slug: str, severity: str, title: str, body: str) -> str:
     """Write a markdown finding under REPORTS_ROOT. Severity: info|low|medium|high|critical."""
     return persist.save_finding(slug, severity, title, body)
@@ -540,7 +714,7 @@ async def save_finding(slug: str, severity: str, title: str, body: str) -> str:
 # ----- Engagement state ------------------------------------------------------
 
 
-@mcp.tool()
+@_tool("start_engagement")
 async def start_engagement(
     slug: str,
     client: str,
@@ -566,7 +740,7 @@ async def start_engagement(
     return result
 
 
-@mcp.tool()
+@_tool("read_engagement")
 async def read_engagement(engagement: str) -> str:
     """Return the engagement.yaml for <engagement> as JSON."""
     try:
@@ -586,13 +760,13 @@ async def read_engagement(engagement: str) -> str:
     return json.dumps(data, indent=2, default=str)
 
 
-@mcp.tool()
+@_tool("list_engagements")
 async def list_engagements() -> str:
     """List every engagement under REPORTS_ROOT with a state file."""
     return json.dumps(persist.list_engagements(), indent=2, default=str)
 
 
-@mcp.tool()
+@_tool("advance_phase")
 async def advance_phase(engagement: str, phase: str, patch_json: str) -> str:
     """Merge patch_json (JSON object) into state.phases[phase] and stamp checkpoint."""
     try:
@@ -607,7 +781,7 @@ async def advance_phase(engagement: str, phase: str, patch_json: str) -> str:
         return f"BLOCKED: {e}"
 
 
-@mcp.tool()
+@_tool("next_phase")
 async def next_phase(engagement: str) -> str:
     """Return the next phase to run (pending/in_progress), or 'done' if all closed."""
     try:
@@ -617,7 +791,7 @@ async def next_phase(engagement: str) -> str:
     return name or "done"
 
 
-@mcp.tool()
+@_tool("load_scope")
 async def load_scope(engagement: str) -> str:
     """Load scope.hosts from an engagement.yaml into safety.SCOPE_HOSTS for this session."""
     try:
@@ -634,7 +808,7 @@ async def load_scope(engagement: str) -> str:
 def main() -> None:
     """Console-script entry point. Wired via pyproject [project.scripts]."""
     print(
-        f"burp-safety-proxy starting — upstream={UPSTREAM_MCP}",
+        f"interlock starting — upstream={UPSTREAM_MCP}",
         file=sys.stderr,
     )
     mcp.run()
