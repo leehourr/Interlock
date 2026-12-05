@@ -1,0 +1,15 @@
+{
+  "name": "leehourr",
+  "description": "Lyhour Hour's security tooling plugins.",
+  "owner": {
+    "name": "leehourr",
+    "url": "https://github.com/leehourr"
+  },
+  "plugins": [
+    {
+      "name": "burp-conductor",
+      "source": "./",
+      "description": "Burp MCP safety-wrapper + resumable engagement spine + the six-phase /pentest-* web-pentest workflow."
+    }
+  ]
+}
