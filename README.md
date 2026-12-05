@@ -269,7 +269,9 @@ with `/pentest-start`.
 
 - `server.py` — stdio MCP server; proxies to upstream Burp MCP over streamable HTTP (SSE fallback)
 - `safety.py` — safety spine (scope, HITL, quarantine, confinement, auth scrub, identity injection)
-- `persist.py` — JSONL request log + markdown finding writer + engagement state
+- `persist.py` — JSONL request log + markdown finding writer + engagement state + shared `verify_queue` dedupe sink (`merge_verify_queue`, `read_verify_queue`)
+- `passive.py` — read-only passive hook (`passive_scan_history`); nine detectors over proxy history → `verify_queue`, incremental via a fingerprint watermark
+- `triage.py` — Nuclei false-positive + noise filter (`triage_nuclei`); noise denylist + info-floor + cross-scan dedupe → `verify_queue`
 - `cli.py` — `burp-conductor install-skills`
 - `tools/diff_fuzz.py` — Community-edition Backslash-Powered Scanner stand-in
 - `.claude/commands/` — the six `/pentest-*` slash commands (recon / auth / access / inject / roundout / report)

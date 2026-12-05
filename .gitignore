@@ -17,3 +17,9 @@ research/
 
 # Local HTML scratchpads — not tracked (keeps GitHub language bar clean).
 docs/
+
+# Local dev skill tooling — third-party skills installed for authoring (diagram-design,
+# etc.), plus a cross-platform-fragile symlink. Not part of the harness.
+.agents/
+.claude/skills/
+skills-lock.json
