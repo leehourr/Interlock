@@ -5,8 +5,8 @@
   "description": "A safety-gated harness that drives Burp and an open-source scanner stack (Katana, Nuclei, interactsh, diff_fuzz) through a six-phase web-app engagement — scope, HITL, and auth-scrub on every call.",
   "author": { "name": "Lyhour Hour" },
   "license": "MIT",
-  "homepage": "https://github.com/leehourr/burp-conductor",
-  "repository": "https://github.com/leehourr/burp-conductor",
+  "homepage": "https://github.com/leehourr/Interlock",
+  "repository": "https://github.com/leehourr/Interlock",
   "keywords": ["security", "pentest", "burp", "mcp", "owasp", "web-security"],
   "commands": "./.claude/commands",
   "mcpServers": {

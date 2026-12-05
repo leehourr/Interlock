@@ -71,7 +71,7 @@ Scope gets enforced at two layers so a redirect or scanner follow can't leak tra
 ## Install as a Claude Code plugin
 
 ```bash
-claude plugin marketplace add leehourr/burp-conductor
+claude plugin marketplace add leehourr/Interlock
 claude plugin install interlock@leehourr
 ```
 
@@ -91,8 +91,8 @@ and the mandatory safety-spine rules.
 
 ```bash
 # 1. Clone
-git clone https://github.com/leehourr/burp-conductor.git
-cd burp-conductor
+git clone https://github.com/leehourr/Interlock.git
+cd Interlock
 
 # 2. Install Python package (registers burp-stdio + burp-conductor on PATH)
 pip install -e .

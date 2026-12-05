@@ -1,4 +1,4 @@
-﻿# Interlock â€” MCP Pentest Harness (repo/package: burp-conductor)
+﻿# Interlock â€” MCP Pentest Harness (pip package: burp-conductor)
 
 MCP plugin wrapping PortSwigger's Burp MCP extension. Works with any MCP-capable
 AI harness (Claude Code, Codex, Cline, Cursor, ...); the harness drives the

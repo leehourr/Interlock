@@ -40,7 +40,7 @@ need only the Python deps + a running Burp. The Go CLIs are additive.
 
 ## Setup per harness
 
-- **Claude Code (plugin):** `claude plugin marketplace add leehourr/burp-conductor`
+- **Claude Code (plugin):** `claude plugin marketplace add leehourr/Interlock`
   then `claude plugin install interlock@leehourr`. Slash commands load as
   `/pentest-*`; the MCP server launches from the plugin root.
 - **Claude Code (project checkout):** open the repo; it reads `.mcp.json` and
