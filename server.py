@@ -14,14 +14,17 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer
 
+import passive
 import persist
 import safety
+import triage
 
 UPSTREAM_MCP = os.environ.get("BURP_MCP_HTTP", "http://127.0.0.1:9876/mcp")
 
@@ -329,6 +332,130 @@ async def replay_history(
         },
         indent=2,
     )
+
+
+@mcp.tool()
+async def passive_scan_history(
+    engagement: str,
+    regex: str = ".*",
+    page_size: int = 100,
+    max_pages: int = 100,
+) -> str:
+    """Passive hook — read-only analyzer over Burp proxy history.
+
+    Pulls history (fires NO new traffic), skips items already analyzed in a
+    prior run (fingerprint watermark at reports/<slug>/.passive-state.json),
+    runs nine passive detectors (reflection, SQL errors, leaked secrets, weak
+    cookies, missing security headers, CORS, open-redirect, IDOR-shaped URLs,
+    stack traces), and de-duplicates every distinct signal into the
+    engagement's verify_queue — one row per (signal, host, path-template,
+    param), with a hit counter, not one row per request.
+
+    Idempotent and incremental: safe to call repeatedly (e.g. after each browse)
+    — only new traffic is processed. Requires scope loaded (start/read/load_scope).
+    """
+    seen_before = len(passive.load_seen(engagement))
+    total = 0
+    offset = 0
+    all_items: list[dict[str, Any]] = []
+    for _ in range(max_pages):
+        try:
+            result = await upstream_call(
+                "get_proxy_http_history_regex",
+                {"regex": regex, "offset": offset, "count": page_size},
+            )
+        except Exception as e:
+            return f"UPSTREAM ERROR at offset={offset}: {e}"
+        items = _extract_history_items(result)
+        if not items:
+            break
+        all_items.extend(items)
+        total += len(items)
+        if len(items) < page_size:
+            break
+        offset += page_size
+
+    fresh, seen = passive.filter_new(engagement, all_items)
+    candidates = passive.analyze(fresh)
+    try:
+        merge = persist.merge_verify_queue(engagement, candidates)
+    except FileNotFoundError as e:
+        return f"BLOCKED: {e} (start or read the engagement first)"
+    passive.save_seen(engagement, seen)
+
+    by_type: dict[str, int] = {}
+    for c in candidates:
+        by_type[c["type"]] = by_type.get(c["type"], 0) + 1
+    return json.dumps(
+        {
+            "history_items_seen": total,
+            "already_analyzed_before": seen_before,
+            "new_items_analyzed": len(fresh),
+            "signals_found": len(candidates),
+            "signals_by_type": by_type,
+            "verify_queue": merge,
+        },
+        indent=2,
+    )
+
+
+@mcp.tool()
+async def triage_nuclei(
+    engagement: str,
+    file: str,
+    keep_info: bool = False,
+) -> str:
+    """Nuclei triage — false-positive + noise filter over `nuclei -jsonl` output.
+
+    Reads the JSONL `file` (scratch path from a nuclei run — untrusted input),
+    drops the noise denylist (built-in defaults + engagement.yaml `nuclei_noise:`)
+    and the info floor, collapses duplicate template hits by (template-id, host),
+    routes OOB/high-signal hits to `confirmed` and the rest to `needs_verify`,
+    then de-duplicates all of it into verify_queue (merging across re-runs).
+
+    `keep_info`: keep info/unknown-severity hits instead of dropping them.
+    """
+    p = Path(file)
+    if not p.exists():
+        return f"BLOCKED: nuclei file not found: {file}"
+
+    noise_ids: set[str] = set()
+    scope: set[str] | None = safety.SCOPE_HOSTS or None
+    try:
+        state = persist.read_state(engagement)
+        extra = state.get("nuclei_noise")
+        if isinstance(extra, list):
+            noise_ids = {str(x) for x in extra}
+        hosts = (state.get("scope") or {}).get("hosts") or []
+        if hosts:
+            scope = {"localhost", "127.0.0.1", *hosts}
+    except FileNotFoundError as e:
+        return f"BLOCKED: {e} (start or read the engagement first)"
+
+    try:
+        candidates, stats = triage.triage_file(
+            p, noise_ids=noise_ids, keep_info=keep_info, in_scope_hosts=scope
+        )
+    except OSError as e:
+        return f"BLOCKED: cannot read {file}: {e}"
+
+    merge = persist.merge_verify_queue(engagement, candidates, in_scope_hosts=scope)
+    return json.dumps({"triage": stats, "verify_queue": merge}, indent=2)
+
+
+@mcp.tool()
+async def read_verify_queue(
+    engagement: str, status: str = "", source: str = ""
+) -> str:
+    """Read the verify_queue, optionally filtered by status
+    (pending|in_progress|confirmed|false_positive|skipped) and/or source
+    (passive_hook|nuclei). Use to drain the queue in the verify phase.
+    """
+    try:
+        rows = persist.read_verify_queue(engagement, status=status, source=source)
+    except FileNotFoundError as e:
+        return f"BLOCKED: {e}"
+    return json.dumps({"count": len(rows), "items": rows}, indent=2, default=str)
 
 
 @mcp.tool()

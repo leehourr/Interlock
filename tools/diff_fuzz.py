@@ -32,9 +32,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import random
 import re
+import secrets
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any
@@ -47,21 +50,46 @@ import safety  # noqa: E402
 
 FUZZ_MARKER = "FUZZ"
 
-# Poll probes: each probe aims to break a different parser. The "partner"
-# is a double-escape form that should NEUTRALIZE the probe — a response that
-# diverges on the probe but matches baseline on the partner is high-signal.
-PROBES: list[tuple[str, str, str]] = [
-    # (name, probe, partner — escape that cancels the probe)
-    ("backslash",       "\\",        "\\\\"),
-    ("single_quote",    "'",         "''"),
-    ("double_quote",    "\"",        "\"\""),
-    ("dollar_brace",    "${7*7}",    "$${7*7}"),
-    ("hash_brace",      "#{7*7}",    "##{7*7}"),
-    ("mustache",        "{{7*7}}",   "{{{{7*7}}}}"),
-    ("asp_tag",         "<%7*7%>",   "<<%7*7%>>"),
-    ("semicolon",       ";",         ";;"),
-    ("null_byte",       "%00",       "%2500"),
-    ("ssti_confirm",    "${{7*7}}",  "$${{7*7}}"),  # arithmetic confirm hook
+# Classification probes, aligned to Kettle's Backslash-Powered Scanning (2016):
+# we do NOT fire a canned payload list. Each probe is one half of a PAIR. The
+# "partner" is a near-identical twin that should behave like the baseline IF the
+# input is NOT reaching a parser as code. A probe that diverges from baseline
+# while its partner reverts to baseline is high-signal — that asymmetry is what
+# separates a real parser from a WAF block, a rate-limit, or a random 500 (all of
+# which react the same to a probe and its near-identical twin).
+#
+# pair_type documents how the partner is built and why its reversion is proof:
+#   escape  — partner escapes/doubles the metachar ('  -> \' );   reversion => raw char parsed as code
+#   numeric — partner is the error-free numeric twin (7/0 -> 7/1); reversion => evaluated as a number
+#   balance — partner rebalances the delimiter (${{ -> $}} );      reversion => reached an interpolation parser
+#   arith   — SSTI confirm; the real signal is "49" reflected in the body (see arith_hit below)
+#
+# Robustness around the pair (see run()): each string-context probe is wrapped in a
+# random z-sentinel so reflections are countable and the baseline differs from the
+# probe by exactly one metacharacter; numeric probes stay bare. Every request carries
+# a cache-buster. Every fire — baselines, probes and partners, each repeated --repeat
+# times — goes into ONE list that is shuffled before anything is sent (complete
+# interleave), and the modal response per bucket is the representative. So a cached
+# page, a fixed-sequence fingerprint, a cold/warm position bias, or an app that
+# alternates between two responses can't fake a divergence.
+#
+# NOT replicated here: Backslash's adaptive second stage — permuting concatenation /
+# function-call payloads off each response to PROVE exploitation, not just presence
+# (e.g. z'||'z rebuilds, z'||abs(1)||'z calls a function). That escalation is handed
+# to the verify step (an agent loop, or a human under HITL), not done in this script.
+PROBES: list[tuple[str, str, str, str]] = [
+    # (name,            probe,       partner,      pair_type)
+    ("sql_quote",       "'",         "\\'",        "escape"),
+    ("sql_quote_alt",   "'",         "''",         "escape"),
+    ("sql_dquote",      "\"",        "\\\"",       "escape"),
+    ("backslash",       "\\",        "\\\\",       "escape"),
+    ("null_byte",       "%00",       "%2500",      "escape"),
+    ("sql_number",      "7/0",       "7/1",        "numeric"),
+    ("sql_orderby",     ",99",       ",1",         "numeric"),
+    ("interp_dollar",   "${{",       "$}}",        "balance"),
+    ("interp_hash",     "#{{",       "#}}",        "balance"),
+    ("ssti_dollar",     "${7*7}",    "$${7*7}",    "arith"),
+    ("ssti_mustache",   "{{7*7}}",   "{{z7*7}}",   "arith"),
 ]
 
 
@@ -92,8 +120,9 @@ class Response:
 class Finding:
     probe: str
     payload: str
-    baseline_range: dict[str, Any]
-    probe_response: dict[str, Any]
+    pair_type: str = ""
+    baseline_range: dict[str, Any] = field(default_factory=dict)
+    probe_response: dict[str, Any] = field(default_factory=dict)
     partner_response: dict[str, Any] | None = None
     delta: list[str] = field(default_factory=list)
     confirmed_by_partner: bool = False
@@ -122,7 +151,13 @@ def signature(r: Response) -> tuple[int, int, str, str]:
 
 
 def fire(client: httpx.Client, url: str, method: str, body: str | None,
-         headers: dict[str, str]) -> Response:
+         headers: dict[str, str], cache_bust: bool = True) -> Response:
+    # Cache-buster: a unique param per request so a cached "random" page cannot
+    # masquerade as a stable baseline. It rides in the query string, harmless to
+    # the injection point itself (which lives in the FUZZ marker, not here).
+    if cache_bust:
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}__cb={secrets.token_hex(4)}"
     t0 = time.monotonic()
     if method == "GET":
         r = client.get(url, headers=headers)
@@ -136,8 +171,40 @@ def fire(client: httpx.Client, url: str, method: str, body: str | None,
     return Response.from_httpx(r, dt)
 
 
+def fire_repeat(client: httpx.Client, url: str, method: str, body: str | None,
+                headers: dict[str, str], n: int, rate_sleep: float,
+                cache_bust: bool) -> list[Response]:
+    """Fire the same request n times (each cache-busted) to sample variance."""
+    out: list[Response] = []
+    for _ in range(max(1, n)):
+        out.append(fire(client, url, method, body, headers, cache_bust))
+        time.sleep(rate_sleep)
+    return out
+
+
+def representative(responses: list[Response]) -> Response:
+    """Modal response across repeats: resists a one-off fluke and an app that
+    alternates between two responses — the mode is the dominant shape."""
+    sigs = [signature(r) for r in responses]
+    mode = Counter(sigs).most_common(1)[0][0]
+    for r in responses:
+        if signature(r) == mode:
+            return r
+    return responses[0]
+
+
 def substitute(template: str, probe: str) -> str:
     return template.replace(FUZZ_MARKER, probe)
+
+
+def wrap_for(pair_type: str, sentinel: str, payload: str) -> str:
+    """Sentinel-wrap string-context probes (escape / balance / arith): the marker
+    makes reflections countable and keeps the baseline exactly one metacharacter
+    away from the probe. Numeric/positional probes stay bare — a sentinel would
+    destroy the numeric context they test (id=7/0, ORDER BY ,99)."""
+    if pair_type == "numeric":
+        return payload
+    return f"{sentinel}{payload}{sentinel}"
 
 
 def diff(baseline_sigs: list[tuple], probe_sig: tuple, br: Response, pr: Response) -> list[str]:
@@ -196,42 +263,81 @@ def run(args: argparse.Namespace) -> int:
             headers[k.strip()] = v.strip()
 
     rate_sleep = 1.0 / args.rl if args.rl > 0 else 0
+    cache_bust = not args.no_cache_bust
+    sentinel = args.sentinel or ("z" + secrets.token_hex(2))
 
     with httpx.Client(timeout=args.timeout, verify=not args.insecure,
                       follow_redirects=False) as client:
-        # Baseline: N identical safe requests to bound natural variance.
-        safe_url = substitute(args.url, "")
-        safe_body = substitute(args.body or "", "") if args.body else None
-        baseline: list[Response] = []
-        for _ in range(args.baseline):
-            baseline.append(fire(client, safe_url, args.method, safe_body, headers))
-            time.sleep(rate_sleep)
-        baseline_sigs = [signature(r) for r in baseline]
+        # COMPLETE INTERLEAVE. Every fire — each baseline, each probe, each
+        # partner — goes into ONE list that is shuffled before anything is sent.
+        # So baselines, probes and twins are sprayed through the whole scan in
+        # random order: no fixed sequence to fingerprint, no probe permanently
+        # stuck in the cold-first / degraded-last slot, and a strictly-alternating
+        # backend can't line its A/B rhythm up with a single pair — every bucket
+        # samples both phases. Cost: partners fire even for boring probes, so this
+        # sends more requests than an adaptive pass — tune with --repeat / --rl.
+        #
+        # Baselines are keyed by "safe" input: sentinel-wrapped probes compare
+        # against the sentinel alone (sentinel+sentinel); bare numeric probes
+        # against the empty value.
+        specs = []  # (name, probe, partner, pair_type, probe_val, partner_val, safe_val)
+        safe_vals: set[str] = set()
+        for name, probe, partner, pair_type in PROBES:
+            probe_val = wrap_for(pair_type, sentinel, probe)
+            partner_val = wrap_for(pair_type, sentinel, partner)
+            safe_val = wrap_for(pair_type, sentinel, "")
+            safe_vals.add(safe_val)
+            specs.append((name, probe, partner, pair_type, probe_val, partner_val, safe_val))
 
-        findings: list[Finding] = []
-        for name, probe, partner in PROBES:
-            p_url = substitute(args.url, probe)
-            p_body = substitute(args.body, probe) if args.body else None
+        def req_for(val: str) -> tuple[str, str | None]:
+            return (substitute(args.url, val),
+                    substitute(args.body, val) if args.body else None)
+
+        # Build the single shuffled fire list, bucketed by (kind, key).
+        tasks: list[tuple[tuple, str, str | None]] = []
+        for sv in safe_vals:
+            u, b = req_for(sv)
+            tasks += [(("baseline", sv), u, b)] * args.baseline
+        for name, _p, _pa, _pt, pval, paval, _sv in specs:
+            pu, pb = req_for(pval)
+            qu, qb = req_for(paval)
+            tasks += [(("probe", name), pu, pb)] * args.repeat
+            tasks += [(("partner", name), qu, qb)] * args.repeat
+        random.shuffle(tasks)
+
+        buckets: dict[tuple, list[Response]] = {}
+        for key, u, b in tasks:
             try:
-                pr = fire(client, p_url, args.method, p_body, headers)
+                r = fire(client, u, args.method, b, headers, cache_bust)
             except Exception as e:
-                print(f"skip {name}: {e}", file=sys.stderr)
+                print(f"skip {key}: {e}", file=sys.stderr)
                 continue
+            buckets.setdefault(key, []).append(r)
             time.sleep(rate_sleep)
 
-            psig = signature(pr)
-            delta = diff(baseline_sigs, psig, baseline[0], pr)
+        # Analyse per probe from the de-interleaved buckets. The modal response
+        # per bucket is the representative; baseline attributes are compared as
+        # sets (see diff()), so an alternating app's extra shapes are all "normal".
+        findings: list[Finding] = []
+        for name, probe, partner, pair_type, probe_val, partner_val, safe_val in specs:
+            baseline = buckets.get(("baseline", safe_val), [])
+            probe_hits = buckets.get(("probe", name), [])
+            partner_hits = buckets.get(("partner", name), [])
+            if not baseline or not probe_hits:
+                continue
+            baseline_sigs = [signature(r) for r in baseline]
+            pr = representative(probe_hits)
 
-            # Reflection-aware: if the probe text is echoed into the body, the
-            # word_hash delta is noise. Suppress hash-only deltas if the probe
-            # is reflected.
-            reflected = probe in pr.body_head or probe in pr.body_head.lower()
+            delta = diff(baseline_sigs, signature(pr), baseline[0], pr)
+
+            # Reflection-aware (sentinel-based): if our marker is echoed into the
+            # body more than baseline, a body-shape-only delta is just reflection.
+            base_refl = max((b.body_head.count(sentinel) for b in baseline), default=0)
+            reflected = sentinel in probe_val and pr.body_head.count(sentinel) > base_refl
             if reflected and delta == ["body content shape changed"]:
                 delta = []
 
-            # Arithmetic confirm: if probe was an SSTI expression and "49"
-            # (or the result of the embedded computation) appears in the body
-            # but not in baseline, strongly suspicious.
+            # Arithmetic confirm: SSTI probe whose '49' shows up only after the fire.
             arith_hit = False
             if "7*7" in probe and "49" in pr.body_head and all(
                 "49" not in b.body_head for b in baseline
@@ -247,27 +353,19 @@ def run(args: argparse.Namespace) -> int:
             if not delta:
                 continue
 
-            # Partner confirm: fire the double-escape; if it reverts to
-            # baseline shape, the parser treated the probe as meaningful.
-            partner_url = substitute(args.url, partner)
-            partner_body = substitute(args.body, partner) if args.body else None
-            try:
-                partr = fire(client, partner_url, args.method, partner_body, headers)
-            except Exception:
-                partr = None
-            time.sleep(rate_sleep)
-
+            # Partner confirm: if the twin's modal shape reverts to baseline, the
+            # probe's metacharacter was parsed as code.
+            partr = representative(partner_hits) if partner_hits else None
             confirmed = False
             if partr is not None:
-                partner_sig = signature(partr)
-                partner_delta = diff(baseline_sigs, partner_sig, baseline[0], partr)
-                # Partner reverted to baseline => probe was a real escape trigger.
-                confirmed = len(partner_delta) == 0
+                confirmed = len(diff(baseline_sigs, signature(partr), baseline[0], partr)) == 0
 
             findings.append(Finding(
                 probe=name,
-                payload=probe,
+                payload=probe_val,
+                pair_type=pair_type,
                 baseline_range={
+                    "sentinel": sentinel,
                     "status": sorted({s[0] for s in baseline_sigs}),
                     "length": [b.length for b in baseline],
                     "latency_ms": [b.latency_ms for b in baseline],
@@ -292,7 +390,10 @@ def run(args: argparse.Namespace) -> int:
     summary = {
         "url": args.url,
         "method": args.method,
+        "sentinel": sentinel,
         "baseline_n": args.baseline,
+        "repeat": args.repeat,
+        "cache_bust": cache_bust,
         "probes_fired": len(PROBES),
         "findings": len(findings),
         "confirmed": sum(1 for f in findings if f.confirmed_by_partner),
@@ -312,6 +413,13 @@ def main() -> int:
     ap.add_argument("--header", action="append", default=[],
                     help="additional header, 'Name: value'; repeatable")
     ap.add_argument("--baseline", type=int, default=3, help="baseline samples (default 3)")
+    ap.add_argument("--repeat", type=int, default=3,
+                    help="fires per probe/partner; modal response wins, resists flukes "
+                         "and alternating apps (default 3)")
+    ap.add_argument("--no-cache-bust", action="store_true",
+                    help="disable the per-request cache-buster (__cb) query param")
+    ap.add_argument("--sentinel", default=None,
+                    help="override the random z-sentinel that wraps string-context probes")
     ap.add_argument("--rl", type=float, default=5, help="rate limit req/s (default 5)")
     ap.add_argument("--timeout", type=float, default=15)
     ap.add_argument("--insecure", action="store_true", help="skip TLS verify")
