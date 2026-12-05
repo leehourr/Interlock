@@ -17,10 +17,24 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
-from mcp.server.mcpserver import MCPServer
-from mcp.types import ToolAnnotations
+# A plugin install copies files only — it never runs pip. If the Python deps are
+# missing, say exactly what to install instead of dying on a bare traceback
+# (Claude Code shows this stderr text in the server's /mcp status).
+try:
+    import yaml  # noqa: F401  — persist.py needs it
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.server.mcpserver import MCPServer
+    from mcp.types import ToolAnnotations
+except ImportError as _e:
+    sys.stderr.write(
+        f"Interlock: missing or outdated Python dependency ({_e.name or _e}).\n"
+        "Install once, with the Python that launches this server:\n"
+        '  pip install "mcp[cli]>=2.3" httpx pydantic pyyaml websockets\n'
+        "  (or from the plugin folder: pip install -e .)\n"
+        "Then restart the MCP server (/mcp in Claude Code).\n"
+    )
+    raise SystemExit(1) from None
 
 import passive
 import persist

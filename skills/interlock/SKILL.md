@@ -10,6 +10,21 @@ scanner stack behind a safety spine. You supply the reasoning; Interlock
 supplies tools that refuse to act outside the engagement's scope. Follow these
 rules on every call.
 
+## Setup check — tell the user what's missing
+
+Installing the plugin copies files only; nothing else gets installed. If
+something fails, identify the cause from these symptoms and give the user the
+fix:
+
+| Symptom | Missing | Tell the user to |
+|---|---|---|
+| No Interlock tools available; `/mcp` shows the `interlock` server failed | Python deps | `pip install "mcp[cli]>=2.3" httpx pydantic pyyaml websockets` with the Python that launches the server (Python ≥ 3.11), or `pip install -e .` in the plugin folder; then restart the server via `/mcp` |
+| Tool calls return `UPSTREAM ERROR contacting http://127.0.0.1:9876/mcp` | Burp Suite, or PortSwigger's MCP Server extension | Start Burp (Community is enough), enable the MCP Server extension on `127.0.0.1:9876`, retry |
+| `nuclei` / `katana` / `interactsh-client`: command not found | Optional scanner CLIs | `go install` each from `github.com/projectdiscovery/...` — optional; core tools work without them, only the scanner-depth passes need them |
+
+Check this before starting an engagement: one `list_upstream_tools` call
+confirms both the server and Burp are reachable.
+
 ## Before anything fires
 
 1. **Authorized targets only.** Test only hosts the user owns or has written
