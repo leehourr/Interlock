@@ -1,8 +1,15 @@
-# burp-conductor — MCP pentest harness
+# Interlock — MCP pentest harness
 
-An **MCP plugin** (server + slash-command skills + hooks) that conducts a
-full web-app engagement from any MCP-capable AI harness — Claude Code,
-Codex, Cline, Cursor, or any other MCP client.
+**Interlock is an engagement harness** — it straps Burp and an open-source
+scanner stack (Katana · Nuclei · interactsh · diff_fuzz) into one controlled rig
+and drives them through a six-phase web-app engagement, with scope, HITL, and
+auth-scrub enforced on every call.
+
+It rides *inside* your agent harness (Claude Code, Codex, Cline, Cursor) as an
+**MCP plugin** — server + slash-command skills + hooks — adding the tools and the
+methodology without replacing the agent. The name says the thesis: a safety
+**interlock** on an attack engine — nothing fires until the scope and
+human-in-the-loop conditions are met.
 
 > **Safe probes only.** Every phase skill is written to **verify, not exploit** —
 > single-request checks, canary-based SSRF (interactsh), reflected-XSS markers
@@ -65,7 +72,7 @@ Scope gets enforced at two layers so a redirect or scanner follow can't leak tra
 
 ```bash
 claude plugin marketplace add leehourr/burp-conductor
-claude plugin install burp-conductor@leehourr
+claude plugin install interlock@leehourr
 ```
 
 Plugin install **copies files only — it runs no installer.** You still need the

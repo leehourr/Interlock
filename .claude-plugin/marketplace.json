@@ -7,9 +7,9 @@
   },
   "plugins": [
     {
-      "name": "burp-conductor",
+      "name": "interlock",
       "source": "./",
-      "description": "Burp MCP safety-wrapper + resumable engagement spine + the six-phase /pentest-* web-pentest workflow."
+      "description": "A safety-gated harness that drives Burp + an open-source scanner stack through a six-phase web-app engagement — scope, HITL, and auth-scrub on every call."
     }
   ]
 }

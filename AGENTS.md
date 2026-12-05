@@ -1,4 +1,4 @@
-# AGENTS.md — burp-conductor
+# AGENTS.md — Interlock
 
 Portable brief for any agent harness (Codex, Cursor, Cline, Claude Code, …).
 Claude Code reads the fuller, Claude-specific guidance in `CLAUDE.md`; this file
@@ -7,15 +7,17 @@ file wins for non-Claude harnesses.
 
 ## What this is
 
-burp-conductor is a **plugin**, not a harness. It is an MCP safety-wrapper and
-engagement spine around PortSwigger's official Burp MCP extension. It adds
+Interlock is an **engagement harness** shipped as an **MCP plugin** — not an
+*agent* harness. It is a safety-wrapper and engagement spine around PortSwigger's
+official Burp MCP extension. It adds
 **tools** (scope-checked HTTP/WebSocket probes, passive analysis, triage,
 engagement state) and a **workflow** (six web-pentest phases), and it enforces a
 **safety spine** on everything that touches a target. The driving agent (you)
-supplies the reasoning; this plugin supplies the gated capabilities.
+supplies the reasoning; Interlock supplies the gated capabilities.
 
-It does **not** run a model, hold an API key, or run an agent loop — your
-harness does that. This plugin only answers tool calls.
+It does **not** run a model, hold an API key, or run an agent loop — your agent
+harness (Claude Code, Codex) does that. Interlock rides inside it and only
+answers tool calls.
 
 ## Prerequisites — install does NOT provision these
 
@@ -39,7 +41,7 @@ need only the Python deps + a running Burp. The Go CLIs are additive.
 ## Setup per harness
 
 - **Claude Code (plugin):** `claude plugin marketplace add leehourr/burp-conductor`
-  then `claude plugin install burp-conductor@leehourr`. Slash commands load as
+  then `claude plugin install interlock@leehourr`. Slash commands load as
   `/pentest-*`; the MCP server launches from the plugin root.
 - **Claude Code (project checkout):** open the repo; it reads `.mcp.json` and
   `.claude/commands/` directly. Requires `burp-stdio` on PATH (`pip install -e .`).
