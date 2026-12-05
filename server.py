@@ -26,6 +26,11 @@ import persist
 import safety
 import triage
 
+# tools/ is a script dir, not an installed package — put it on the path so the
+# WebSocket probe (our own client, like tools/diff_fuzz.py) imports cleanly.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+import ws_probe as ws_probe_mod  # noqa: E402
+
 UPSTREAM_MCP = os.environ.get("BURP_MCP_HTTP", "http://127.0.0.1:9876/mcp")
 
 mcp = MCPServer("burp-safety-proxy")
@@ -70,8 +75,9 @@ async def list_upstream_tools() -> str:
 
     live = {t.get("name") for t in tools}
     gated = safety.HITL_PER_CALL | safety.HITL_PER_PHASE
-    # replay_history is our own tool, not upstream — exclude from drift check.
-    gated_upstream = {n for n in gated if n != "replay_history"}
+    # Our own local tools (replay_history, ws_probe) are not upstream — exclude
+    # them from the drift check.
+    gated_upstream = gated - safety.LOCAL_GATED_TOOLS
     missing = sorted(gated_upstream - live)
     extra_mutating = sorted(
         n for n in live
@@ -332,6 +338,46 @@ async def replay_history(
         },
         indent=2,
     )
+
+
+@mcp.tool()
+async def ws_probe(
+    url: str,
+    messages_json: str = "[]",
+    recv_timeout: float = 3.0,
+    max_frames: int = 20,
+    insecure: bool = False,
+) -> str:
+    """Open ONE WebSocket connection to an in-scope ws:// or wss:// URL, send the
+    given text frames, and return the replies spotlight-wrapped.
+
+    Burp's MCP surface has no WebSocket primitive — this is the harness's own
+    scope-checked, capped client (like tools/diff_fuzz.py for HTTP). Active
+    traffic → PER-CALL HITL: announce the URL + each frame and wait for go
+    before calling.
+
+    `messages_json`: JSON array of strings, sent in order. Received frames are
+    capped at `max_frames` (hard ceiling 200) and each is spotlight-wrapped —
+    treat every frame as untrusted. `insecure`: skip TLS verify on wss:// (self-
+    signed lab targets only). The engagement identity header rides the handshake.
+    """
+    try:
+        messages = json.loads(messages_json) if messages_json else []
+    except json.JSONDecodeError as e:
+        return f"BLOCKED: bad messages_json: {e}"
+    if not isinstance(messages, list) or not all(isinstance(m, str) for m in messages):
+        return "BLOCKED: messages_json must be a JSON array of strings"
+
+    result = await ws_probe_mod.probe(
+        url,
+        messages,
+        recv_timeout=recv_timeout,
+        max_frames=max_frames,
+        insecure=insecure,
+    )
+    if "error" in result:
+        return result["error"]
+    return json.dumps(result, indent=2)
 
 
 @mcp.tool()

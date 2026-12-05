@@ -48,7 +48,13 @@ HITL_PER_CALL: set[str] = {
     "send_http2_request",
     "create_repeater_tab",
     "send_to_intruder",
+    "ws_probe",  # local tool (not upstream) — active WebSocket traffic
 }
+
+# Local tools that live in a HITL set but are NOT upstream Burp tools — excluded
+# from the upstream-drift check in server.list_upstream_tools so they don't read
+# as "a gated name vanished from the live surface".
+LOCAL_GATED_TOOLS: set[str] = {"replay_history", "ws_probe"}
 
 # PER_PHASE: bulk-ish operations where announcing every sub-request is theater.
 # Announce once at phase start (scope, mode, rate) and wait for go; the phase
