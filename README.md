@@ -195,8 +195,8 @@ Assemble the English draft from per-finding markdown, hand off for bilingual del
 | `/pentest-recon` | 1 · Recon | katana (fast + headless), Param Miner, proxy history, passive_scan_history | start |
 | `/pentest-auth` | 2 · Auth | send_http1 · repeater · intruder · Base64 (JWT) · replay_history | recon |
 | `/pentest-access` | 3 · Access | send_http1 (swapped session), repeater, Autorize (passive) | auth |
-| `/pentest-inject` | 4 · Inject | nuclei (fast + headless + auth), triage_nuclei, interactsh, diff_fuzz, Turbo Intruder | access |
-| `/pentest-roundout` | 5 · Roundout | nuclei (misconfig/exposures), Retire.js / SVS, testssl.sh | inject |
+| `/pentest-inject` | 4 · Inject | nuclei (fast + headless + auth), triage_nuclei, interactsh, diff_fuzz, ws_probe, Turbo Intruder | access |
+| `/pentest-roundout` | 5 · Roundout | nuclei (misconfig/exposures), Retire.js / SVS, testssl.sh, diff_fuzz (`--probes-file` behavior_analysis), ws_probe | inject |
 | `/pentest-report` | 6 · Report | file reads, save_finding, write_report | roundout |
 
 Plus one utility: **`/pentest-resume <slug>`** — reads engagement state, prints the status table, suggests the next step. Use it when picking up a stale engagement.
@@ -273,7 +273,8 @@ with `/pentest-start`.
 - `passive.py` — read-only passive hook (`passive_scan_history`); nine detectors over proxy history → `verify_queue`, incremental via a fingerprint watermark
 - `triage.py` — Nuclei false-positive + noise filter (`triage_nuclei`); noise denylist + info-floor + cross-scan dedupe → `verify_queue`
 - `cli.py` — `burp-conductor install-skills`
-- `tools/diff_fuzz.py` — Community-edition Backslash-Powered Scanner stand-in
+- `tools/diff_fuzz.py` — Community-edition Backslash-Powered Scanner stand-in; also the `behavior_analysis` engine (`--probes-file` for behavioural value pairs)
+- `tools/ws_probe.py` — scope-checked, capped WebSocket client (MCP tool `ws_probe`); Burp exposes no WebSocket MCP primitive
 - `.claude/commands/` — the six `/pentest-*` slash commands (recon / auth / access / inject / roundout / report)
 - `templates/engagement.yaml` — engagement state template
 - `research/` — walkthrough docs and source citations (HTML; marked `linguist-documentation`)

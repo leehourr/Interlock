@@ -1,12 +1,29 @@
-"""diff_fuzz — adaptive injection surface discovery.
+"""diff_fuzz — adaptive differential response analysis.
 
-Our Community-Edition stand-in for Burp Pro's Backslash-Powered Scanner. The
-BPS source is Apache-2.0 but hooks `IScannerCheck`, which is Pro-gated — so
-the open-source extension cannot run inside Community. This script re-implements
-the core idea without the Burp plugin surface: send a baseline, send each
-probe, diff response signatures, confirm the interesting ones with an escape
-partner. What survives is a candidate novel-injection surface for
-`/pentest-inject` to verify by hand.
+A general behaviour-analysis engine: send a baseline, send each probe, diff the
+response signatures, and confirm the interesting ones with a control partner.
+Two uses, one engine:
+
+  1. **Novel-injection discovery** (default probe set) — our Community-Edition
+     stand-in for Burp Pro's Backslash-Powered Scanner. The BPS source is
+     Apache-2.0 but hooks `IScannerCheck`, which is Pro-gated, so the
+     open-source extension cannot run inside Community. The built-in PROBES
+     re-implement its core idea: metacharacter probe vs escaped twin, where a
+     twin that reverts to baseline proves the raw char was parsed as code.
+
+  2. **Behaviour analysis** (`--probes-file`) — the same differential machinery
+     over caller-supplied value pairs instead of injection metachars. Feed it a
+     JSON array of `[name, probe, partner, pair_type]` with pair_type `literal`
+     (bare value, no sentinel wrap) to ask a broader question: does swapping one
+     input dimension (an object id, a role token, a price, a boundary value)
+     change the response shape while a control twin does not? That asymmetry is
+     a logic / access / design oracle, not only an injection one. This is the
+     named `behavior_analysis` sub-skill's engine — Burp AT ships a
+     behaviour-analysis skill; this is its free-stack counterpart, with the
+     agent loop doing the adaptive reasoning on top.
+
+What survives is a candidate surface for `/pentest-inject` (injection) or
+`/pentest-roundout` (behaviour) to verify by hand or under HITL.
 
 Invocation (from /pentest-inject via Bash, same pattern as Katana/Nuclei):
 
@@ -201,10 +218,43 @@ def wrap_for(pair_type: str, sentinel: str, payload: str) -> str:
     """Sentinel-wrap string-context probes (escape / balance / arith): the marker
     makes reflections countable and keeps the baseline exactly one metacharacter
     away from the probe. Numeric/positional probes stay bare — a sentinel would
-    destroy the numeric context they test (id=7/0, ORDER BY ,99)."""
-    if pair_type == "numeric":
+    destroy the numeric context they test (id=7/0, ORDER BY ,99). `literal`
+    probes (behaviour analysis) also stay bare — they are whole values (an id, a
+    role, a price), not metacharacters spliced into a string context."""
+    if pair_type in ("numeric", "literal"):
         return payload
     return f"{sentinel}{payload}{sentinel}"
+
+
+def load_probes(path: str) -> list[tuple[str, str, str, str]]:
+    """Load a custom probe set for behaviour analysis from a JSON file.
+
+    Format: a JSON array of 4-element arrays `[name, probe, partner, pair_type]`.
+    `partner` is the control twin that SHOULD behave like the baseline; a probe
+    that diverges while its partner reverts is the high-signal pair. `pair_type`
+    is usually `literal` for behaviour probes (bare value, no sentinel wrap);
+    `numeric`, `escape`, `balance`, `arith` are also accepted for mixed sets.
+
+    Validation is strict — a malformed probe file is a hard error, not a silent
+    skip, so a behaviour pass never fires a half-formed set.
+    """
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("probes file must be a non-empty JSON array")
+    valid_types = {"literal", "numeric", "escape", "balance", "arith"}
+    out: list[tuple[str, str, str, str]] = []
+    for i, row in enumerate(raw):
+        if not isinstance(row, (list, tuple)) or len(row) != 4:
+            raise ValueError(f"probe {i}: expected [name, probe, partner, pair_type]")
+        name, probe, partner, pair_type = row
+        if not all(isinstance(x, str) for x in (name, probe, partner, pair_type)):
+            raise ValueError(f"probe {i}: all four fields must be strings")
+        if pair_type not in valid_types:
+            raise ValueError(
+                f"probe {i}: pair_type {pair_type!r} not in {sorted(valid_types)}"
+            )
+        out.append((name, probe, partner, pair_type))
+    return out
 
 
 def diff(baseline_sigs: list[tuple], probe_sig: tuple, br: Response, pr: Response) -> list[str]:
@@ -256,6 +306,18 @@ def run(args: argparse.Namespace) -> int:
         print(f"ERROR: no {FUZZ_MARKER} marker in --url or --body", file=sys.stderr)
         return 2
 
+    # Probe set: built-in injection PROBES by default, or a caller-supplied
+    # behaviour-analysis set via --probes-file. A bad file is fatal (hard error
+    # above propagates), never a silent fall-back to the injection set.
+    if args.probes_file:
+        try:
+            probes = load_probes(args.probes_file)
+        except (OSError, ValueError, json.JSONDecodeError) as e:
+            print(f"ERROR: --probes-file: {e}", file=sys.stderr)
+            return 2
+    else:
+        probes = PROBES
+
     headers = {}
     if args.header:
         for h in args.header:
@@ -282,7 +344,7 @@ def run(args: argparse.Namespace) -> int:
         # against the empty value.
         specs = []  # (name, probe, partner, pair_type, probe_val, partner_val, safe_val)
         safe_vals: set[str] = set()
-        for name, probe, partner, pair_type in PROBES:
+        for name, probe, partner, pair_type in probes:
             probe_val = wrap_for(pair_type, sentinel, probe)
             partner_val = wrap_for(pair_type, sentinel, partner)
             safe_val = wrap_for(pair_type, sentinel, "")
@@ -394,7 +456,7 @@ def run(args: argparse.Namespace) -> int:
         "baseline_n": args.baseline,
         "repeat": args.repeat,
         "cache_bust": cache_bust,
-        "probes_fired": len(PROBES),
+        "probes_fired": len(probes),
         "findings": len(findings),
         "confirmed": sum(1 for f in findings if f.confirmed_by_partner),
         "arithmetic": sum(1 for f in findings if f.arithmetic_reflected),
@@ -420,6 +482,9 @@ def main() -> int:
                     help="disable the per-request cache-buster (__cb) query param")
     ap.add_argument("--sentinel", default=None,
                     help="override the random z-sentinel that wraps string-context probes")
+    ap.add_argument("--probes-file", default=None,
+                    help="JSON array of [name, probe, partner, pair_type] for "
+                         "behaviour analysis; replaces the built-in injection probes")
     ap.add_argument("--rl", type=float, default=5, help="rate limit req/s (default 5)")
     ap.add_argument("--timeout", type=float, default=15)
     ap.add_argument("--insecure", action="store_true", help="skip TLS verify")
