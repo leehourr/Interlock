@@ -1,0 +1,18 @@
+{
+  "name": "burp-conductor",
+  "version": "0.1.0",
+  "description": "Safety-wrapper and engagement spine around PortSwigger's Burp MCP extension — scope airlock, per-call HITL, response quarantine, resumable engagement state, and the six /pentest-* phase workflow. Usable from any MCP-capable agent harness.",
+  "author": { "name": "Lyhour Hour" },
+  "license": "MIT",
+  "homepage": "https://github.com/leehourr/burp-conductor",
+  "repository": "https://github.com/leehourr/burp-conductor",
+  "keywords": ["security", "pentest", "burp", "mcp", "owasp", "web-security"],
+  "commands": "./.claude/commands",
+  "mcpServers": {
+    "burp-stdio": {
+      "command": "python",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server.py"],
+      "env": { "BURP_MCP_HTTP": "http://127.0.0.1:9876/mcp" }
+    }
+  }
+}

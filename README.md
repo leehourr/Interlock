@@ -61,7 +61,26 @@ Scope gets enforced at two layers so a redirect or scanner follow can't leak tra
 
 ---
 
-## Quick install
+## Install as a Claude Code plugin
+
+```bash
+claude plugin marketplace add leehourr/burp-conductor
+claude plugin install burp-conductor@leehourr
+```
+
+Plugin install **copies files only — it runs no installer.** You still need the
+one-time prerequisites: Python 3.11+ and the `pyproject.toml` deps (the MCP
+server launches from `${CLAUDE_PLUGIN_ROOT}/server.py`, so run `pip install -e .`
+in the plugin dir, or launch via `uv`), a running Burp with the PortSwigger MCP
+extension at `127.0.0.1:9876`, and — optionally — the Go CLIs below for the
+scanner-depth passes. Core MCP tools work without the Go CLIs.
+
+Other harness? See [AGENTS.md](AGENTS.md) for the Codex / Cursor / Cline brief
+and the mandatory safety-spine rules.
+
+---
+
+## Quick install (manual / project checkout)
 
 ```bash
 # 1. Clone

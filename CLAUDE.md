@@ -5,6 +5,10 @@ AI harness (Claude Code, Codex, Cline, Cursor, ...); the harness drives the
 engagement, Burp is the proxy, scanner, and active-attack engine. `safety.py`
 enforces scope, HITL gates, response caps, and prompt-injection quarantine.
 
+This file is the Claude Code-specific reference. For the portable cross-harness
+brief (Codex/Cursor/Cline setup + the mandatory safety-spine rules), see
+[`AGENTS.md`](AGENTS.md); keep the two in sync.
+
 ---
 
 ## Before anything fires
