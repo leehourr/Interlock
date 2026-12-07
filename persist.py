@@ -21,6 +21,142 @@ import safety
 
 STATE_FILENAME = "engagement.yaml"
 TEMPLATE_PATH = Path(__file__).parent / "templates" / "engagement.yaml"
+
+# Fallback copy of templates/engagement.yaml, embedded as a string so a
+# non-editable `pip install` — which ships .py modules but not data files in
+# this flat layout — can still create engagements. The on-disk template stays
+# the source of truth; this is used ONLY when that file is absent. The two are
+# kept in lockstep by tests/test_persist.py, which parses both and asserts they
+# produce identical data, so they cannot silently drift.
+_EMBEDDED_TEMPLATE = """\
+# engagement.yaml — single source of truth for one pentest engagement.
+# Lives at reports/<engagement>/engagement.yaml. Human-editable.
+# Every phase skill reads it on start and writes back on checkpoint.
+
+engagement: acme-webapp          # slug, matches reports/<slug>/ dir
+client: ACME Corp
+scope:
+  hosts:
+    - app.acme.test
+    - api.acme.test
+  notes: |
+    Staging only. No prod. No DoS.
+window:
+  start: 2026-11-14
+  end:   2026-11-21
+
+# Identity header — unique, grep-able tag our traffic carries so the client's
+# blue team can filter it out of SIEM / WAF alerts. Agreed in writing BEFORE
+# the engagement starts. Injected on every outbound call by safety.py.
+identity:
+  header_name: X-Pentest-ID
+  header_value: null             # e.g. Otoi/acme-webapp/2026-11-14
+  agreed_with_client: null       # ISO date the client confirmed the whitelist
+
+# ---------------------------------------------------------------------------
+# Auth state — captured once, reused by later phases.
+# ---------------------------------------------------------------------------
+auth:
+  status: pending                # pending | done | skipped | blocked
+  method: null                   # session-cookie | bearer | basic | none
+  captured_at: null              # ISO8601 UTC
+  cookie_jar: null               # path under reports/<slug>/ if applicable
+  notes: null
+
+# ---------------------------------------------------------------------------
+# Phases — status drives the resume logic. Order is the default execution
+# order; a phase can be skipped if it does not apply.
+# ---------------------------------------------------------------------------
+phases:
+  recon:
+    status: pending              # pending | in_progress | done | skipped | blocked
+    checkpoint: null             # ISO8601 UTC, written by advance_phase
+    artifacts: []                # file paths under reports/<slug>/
+    cursor: null                 # free-form: "42/210 urls", "last=/api/v1/orders"
+    notes: null
+  auth:                          # /pentest-auth — checks: rate_limit, user_enum, session, jwt, reset_mfa
+    status: pending
+    checkpoint: null
+    artifacts: []
+    cursor: null
+    notes: null
+  crawl:
+    status: pending
+    checkpoint: null
+    artifacts: []
+    cursor: null
+    notes: null
+  baseline_scan:
+    status: pending
+    checkpoint: null
+    artifacts: []
+    notes: null
+  verify:
+    status: pending
+    checkpoint: null
+    notes: null
+  report:
+    status: pending
+    checkpoint: null
+    artifacts: []
+    notes: null
+
+# ---------------------------------------------------------------------------
+# Nuclei triage noise denylist — template-ids triage_nuclei drops on top of its
+# built-in defaults. Teach it what's noise for THIS target once; re-runs honor
+# it. Built-in defaults already cover tech-detect, TLS/ssl info, waf-detect,
+# http-missing-security-headers (roundout owns headers), etc.
+# ---------------------------------------------------------------------------
+nuclei_noise: []
+#  - custom-banner-template
+#  - vendor-specific-info-check
+
+# ---------------------------------------------------------------------------
+# Verify queue — items surfaced by recon/crawl/baseline/passive/nuclei that
+# need targeted follow-up (repeater, intruder, manual). Drained during the
+# `verify` phase. The passive hook (passive_scan_history) and nuclei triage
+# (triage_nuclei) both write here, de-duplicated by `dedupe_key` so one signal
+# seen N times is ONE row with hits=N — never N rows.
+# ---------------------------------------------------------------------------
+verify_queue:
+  # - id: vq-001
+  #   type: sqli                 # sqli | xss | idor | ssrf | cors | <nuclei-template-id> | ...
+  #   source: passive_hook       # passive_hook | nuclei | manual
+  #   host: api.acme.test
+  #   url: https://api.acme.test/v1/search?q='   # a sample sighting
+  #   path_template: /v1/search  # per-object ids collapsed (/users/{id})
+  #   param: q
+  #   severity_hint: high
+  #   confidence: firm           # tentative | firm | high
+  #   signal: "SQL engine error string in response body"
+  #   evidence: "...short redacted snippet..."
+  #   detected_by: passive_hook
+  #   status: pending            # pending | in_progress | confirmed | false_positive | skipped
+  #   dedupe_key: "passive_hook:sqli:api.acme.test:/v1/search:q"
+  #   hits: 3                     # times this signal was seen
+  #   first_seen: 2026-11-14T...  # ISO8601 UTC
+  #   last_seen: 2026-11-14T...
+  #   samples: []                 # up to 5 distinct sighting URLs
+  #   auto_confirmed: true        # (nuclei only) OOB/high-signal hit
+  #   finding: null               # filename once a finding is written
+
+# ---------------------------------------------------------------------------
+# Findings written — mirrors files on disk; keeps a flat index for resume.
+# ---------------------------------------------------------------------------
+findings_written: []
+#  - 2026-11-14-high-sqli-search.md
+"""
+
+
+def _load_template() -> str:
+    """Return the engagement-template text: the on-disk file when present
+    (editable install, Claude Code plugin, repo checkout), otherwise the
+    embedded fallback (non-editable pip install, where data files aren't shipped)."""
+    if TEMPLATE_PATH.exists():
+        return TEMPLATE_PATH.read_text(encoding="utf-8")
+    return _EMBEDDED_TEMPLATE
+
+
 PHASE_STATUSES = {"pending", "in_progress", "done", "skipped", "blocked"}
 DEFAULT_PHASES = ["recon", "auth", "crawl", "baseline_scan", "verify", "report"]
 
@@ -208,10 +344,7 @@ def start_engagement(
     if path.exists():
         return f"BLOCKED: engagement.yaml already exists at {path}"
 
-    if not TEMPLATE_PATH.exists():
-        return f"BLOCKED: template missing at {TEMPLATE_PATH}"
-
-    data = yaml.safe_load(TEMPLATE_PATH.read_text(encoding="utf-8")) or {}
+    data = yaml.safe_load(_load_template()) or {}
     data["engagement"] = slug
     data["client"] = client
     data["scope"] = {"hosts": list(hosts), "notes": (data.get("scope") or {}).get("notes")}
