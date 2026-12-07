@@ -1,14 +1,42 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "interlock"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP safety-wrapper and engagement spine around PortSwigger's Burp MCP extension; usable from any MCP-capable AI harness (Claude Code, Codex, Cline, Cursor, ...)"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Leang Lyhour" }]
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "security",
+    "pentest",
+    "penetration-testing",
+    "burp",
+    "burp-suite",
+    "web-security",
+    "appsec",
+    "offensive-security",
+    "claude",
+    "ai-agent",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Software Development :: Testing",
+    "Operating System :: OS Independent",
+]
 dependencies = [
     "mcp[cli]>=2.3",
     "httpx>=0.27",
@@ -21,6 +49,12 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/leehourr/Interlock"
+Repository = "https://github.com/leehourr/Interlock"
+Issues = "https://github.com/leehourr/Interlock/issues"
+"Security Policy" = "https://github.com/leehourr/Interlock/security"
 
 [project.scripts]
 interlock-stdio = "server:main"

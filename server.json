@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.leehourr/interlock",
+  "title": "Interlock",
+  "description": "Safety-gated web-pentest MCP harness around Burp Suite — verify, don't exploit.",
+  "version": "0.2.0",
+  "repository": {
+    "url": "https://github.com/leehourr/Interlock",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "interlock",
+      "version": "0.2.0",
+      "transport": { "type": "stdio" }
+    }
+  ]
+}
