@@ -3,7 +3,7 @@
   "name": "io.github.leehourr/interlock-pentest",
   "title": "Interlock",
   "description": "Safety-gated web-pentest MCP harness around Burp Suite — verify, don't exploit.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "repository": {
     "url": "https://github.com/leehourr/interlock-pentest",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "pypi",
       "identifier": "interlock-pentest",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "transport": { "type": "stdio" }
     }
   ]
