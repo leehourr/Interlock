@@ -437,6 +437,24 @@ with `/pentest-start`.
 
 ---
 
+## Roadmap
+
+Planned, post-1.0 — not in the current release:
+
+- **CVE/CVSS risk enrichment.** Attach CVE identifiers and CVSS base scores to
+  version-based findings (Retire.js / Software Vulnerability Scanner / Nuclei CVE
+  templates), plus a CVSS vector builder for logic findings that have no CVE, so
+  reports rank severity automatically instead of by hand. Source: the NVD.
+  Design constraints that keep it inside the safety posture: the lookup is a
+  **new outbound to `nvd.nist.gov`**, so it ships **off by default**, is disclosed
+  in [PRIVACY.md](PRIVACY.md), and is **exempt from the target scope gate** (it is
+  metadata retrieval, not a call at a target); an offline CVE cache is preferred
+  over per-finding live calls. Enrichment **annotates** findings only — it never
+  adds exploitation of the looked-up CVE, so the verify-not-exploit ceiling is
+  unchanged.
+
+---
+
 ## Repo layout
 
 - `server.py` — stdio MCP server; proxies to upstream Burp MCP over streamable HTTP (SSE fallback)
