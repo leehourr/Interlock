@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "interlock"
+name = "interlock-pentest"
 version = "0.2.0"
 description = "MCP safety-wrapper and engagement spine around PortSwigger's Burp MCP extension; usable from any MCP-capable AI harness (Claude Code, Codex, Cline, Cursor, ...)"
 readme = "README.md"
@@ -12,16 +12,24 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Leang Lyhour" }]
 keywords = [
-    "mcp",
-    "model-context-protocol",
-    "security",
     "pentest",
+    "pentesting",
     "penetration-testing",
+    "penetration-testing-tools",
+    "offensive-security",
+    "red-team",
+    "ethical-hacking",
+    "vulnerability-assessment",
+    "vapt",
+    "dast",
+    "security-testing",
+    "web-security",
+    "web-application-security",
+    "appsec",
     "burp",
     "burp-suite",
-    "web-security",
-    "appsec",
-    "offensive-security",
+    "mcp",
+    "model-context-protocol",
     "claude",
     "ai-agent",
 ]
