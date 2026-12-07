@@ -1,3 +1,5 @@
+<!-- mcp-name: io.github.leehourr/interlock-pentest -->
+
 # Interlock — MCP web-pentest harness
 
 **Interlock is an engagement harness.** It straps Burp Suite and an open-source

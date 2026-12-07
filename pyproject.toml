@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "interlock-pentest"
-version = "0.2.1"
+version = "0.2.2"
 description = "MCP safety-wrapper and engagement spine around PortSwigger's Burp MCP extension; usable from any MCP-capable AI harness (Claude Code, Codex, Cline, Cursor, ...)"
 readme = "README.pypi.md"
 requires-python = ">=3.11"
