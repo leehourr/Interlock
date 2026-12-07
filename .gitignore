@@ -27,3 +27,9 @@ skills-lock.json
 # Local MCP config — copy from .mcp.json.example. The plugin declares its own
 # server in .claude-plugin/plugin.json.
 .mcp.json
+
+# MCP Registry publisher CLI binary (downloaded locally to publish server.json).
+mcp-publisher
+mcp-publisher.exe
+mcp-publisher*.tar.gz
+.mcpregistry_*
