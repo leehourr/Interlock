@@ -122,6 +122,20 @@ Full disclosure of everything the plugin does on your machine and network.
 
 See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
 
+## Endpoints and targets
+
+Interlock's own code connects to one endpoint: your local Burp MCP server at
+`127.0.0.1:9876` (override with `BURP_MCP_HTTP`). It retrieves and renders
+nothing chosen by the author — no author-controlled service, no bundled target,
+no telemetry or auto-update endpoint of its own.
+
+Targets are user-scoped and authorized at runtime. They exist only in the
+`engagement.yaml` you create with `/pentest-start`, and `safety.py` rejects any
+host outside that scope (default-deny). The author neither owns nor designates
+the targets; you do, under your own rules of engagement. Direct-to-target probes
+(`ws_probe`, `diff_fuzz`, interactsh canaries) pass the same scope gate — see
+*What Interlock runs, sends, and fetches* above for the per-channel detail.
+
 ## Install as a Claude Code plugin
 
 ```bash

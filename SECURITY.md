@@ -3,6 +3,19 @@
 Interlock is a safety wrapper, so a flaw in it can let traffic reach a host
 that was never in scope. Reports are welcome and taken seriously.
 
+## Design posture
+
+Interlock adds enforcement; it does not remove it. The scope airlock, per-call
+human-in-the-loop gate, auth-header scrub, and hash-chained audit log sit in
+front of Burp and the free-stack CLIs. The plugin constrains what reaches a
+target; it does not bypass, weaken, or evade the host agent's own guardrails or
+sandbox.
+
+Interlock connects only to a local Burp MCP server the operator runs
+(`127.0.0.1:9876`); it does not own or designate targets. Scope is authorized by
+the operator per engagement (`engagement.yaml`) and enforced default-deny, so
+the harness never reaches a host the operator did not explicitly put in scope.
+
 ## Reporting a vulnerability
 
 Report privately through GitHub's private vulnerability reporting:
