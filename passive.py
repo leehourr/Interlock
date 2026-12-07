@@ -2,10 +2,11 @@
 
 WHAT IT IS (high level): a passive scanner. It fires NO new traffic. It reads
 request/response pairs Burp already captured while you browsed, looks for
-trouble signs in them (reflected input, SQL errors, leaked secrets, weak
-cookies, missing headers, CORS holes, open-redirect params, IDOR-shaped URLs),
-and drops each distinct signal into the engagement's verify_queue for targeted
-follow-up in the `verify` phase.
+trouble signs in them (reflected input, SQL errors, leaked secrets across ~26
+provider token formats plus an entropy-gated generic catch, weak cookies,
+missing headers, CORS holes, open-redirect params, IDOR-shaped URLs, internal-IP
+and cloud-bucket disclosure), and drops each distinct signal into the
+engagement's verify_queue for targeted follow-up in the `verify` phase.
 
 HOW IT BEATS BURP PRO'S PASSIVE SCANNER:
   1. Dedupe across traffic AND re-runs. Pro re-raises the same reflected-param
@@ -29,7 +30,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlparse
@@ -57,13 +60,74 @@ STACK_TRACE_RE = re.compile(
     re.I,
 )
 # Secrets — matched then redacted to a prefix in evidence. Never store verbatim.
+# Each entry is a prefixed / structurally-anchored token so false positives stay
+# near zero (unlike a bare "40 base64 chars" rule). anthropic MUST precede openai
+# so an "sk-ant-" key is labelled correctly and the openai rule then skips it.
 SECRET_RES = [
-    ("aws_access_key", re.compile(r"AKIA[0-9A-Z]{16}")),
-    ("google_api_key", re.compile(r"AIza[0-9A-Za-z_\-]{35}")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("aws_mws_key", re.compile(r"\bamzn\.mws\.[0-9a-f-]{36}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
+    ("google_oauth_token", re.compile(r"\bya29\.[0-9A-Za-z_\-]{20,}")),
     ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
-    ("jwt", re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
-    ("slack_token", re.compile(r"xox[baprs]-[0-9A-Za-z-]{10,}")),
+    ("github_pat", re.compile(r"\bghp_[0-9A-Za-z]{36}\b")),
+    ("github_oauth", re.compile(r"\bgho_[0-9A-Za-z]{36}\b")),
+    ("github_app_token", re.compile(r"\b(?:ghu|ghs)_[0-9A-Za-z]{36}\b")),
+    ("github_fine_grained_pat", re.compile(r"\bgithub_pat_[0-9A-Za-z_]{22,}\b")),
+    ("gitlab_pat", re.compile(r"\bglpat-[0-9A-Za-z_\-]{20}\b")),
+    ("stripe_live_key", re.compile(r"\b(?:sk|rk)_live_[0-9A-Za-z]{24,}\b")),
+    ("stripe_test_key", re.compile(r"\b(?:sk|rk)_test_[0-9A-Za-z]{24,}\b")),
+    ("anthropic_key", re.compile(r"\bsk-ant-[0-9A-Za-z_\-]{20,}\b")),
+    ("openai_key", re.compile(r"\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_\-]{20,}\b")),
+    ("slack_token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b")),
+    ("slack_webhook", re.compile(r"https://hooks\.slack\.com/services/T[0-9A-Z]+/B[0-9A-Z]+/[0-9A-Za-z]+")),
+    ("sendgrid_key", re.compile(r"\bSG\.[0-9A-Za-z_\-]{22}\.[0-9A-Za-z_\-]{43}\b")),
+    ("mailgun_key", re.compile(r"\bkey-[0-9a-f]{32}\b")),
+    ("twilio_account_sid", re.compile(r"\bAC[0-9a-fA-F]{32}\b")),
+    ("twilio_api_key", re.compile(r"\bSK[0-9a-fA-F]{32}\b")),
+    ("npm_token", re.compile(r"\bnpm_[0-9A-Za-z]{36}\b")),
+    ("pypi_token", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[0-9A-Za-z_\-]{50,}")),
+    ("shopify_token", re.compile(r"\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b")),
+    ("square_token", re.compile(r"\b(?:sq0atp|sq0csp)-[0-9A-Za-z_\-]{22,}\b")),
+    ("digitalocean_token", re.compile(r"\bdop_v1_[0-9a-f]{64}\b")),
+    ("azure_storage_key", re.compile(r"AccountKey=[0-9A-Za-z+/=]{66,}")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
 ]
+
+# Generic fallback: a secret-ish keyword, then an assignment, then a long value.
+# Alone this is noisy, so a hit is only reported when the captured value clears a
+# Shannon-entropy floor (random key, not an English sentence or a short id) and
+# wasn't already caught by a prefixed rule above. This is the "entropy de-noise"
+# that keeps a broad net from drowning the queue in false positives.
+GENERIC_SECRET_RE = re.compile(
+    r"(?i)(?:api[_-]?key|secret|token|passwd|password|client[_-]?secret|access[_-]?key)"
+    r"[\"'\s]{0,4}[:=][\"'\s]{0,4}([A-Za-z0-9+/_\-]{20,120})"
+)
+GENERIC_SECRET_ENTROPY_MIN = 3.5  # bits/char; random base64 ~5.5, English prose ~4
+
+# Intel disclosure (not secrets, but leak internal topology / SSRF targets).
+INTERNAL_IP_RE = re.compile(
+    r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+    r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
+    r"|192\.168\.\d{1,3}\.\d{1,3}"
+    r"|169\.254\.\d{1,3}\.\d{1,3})\b"  # 169.254 = cloud metadata link-local
+)
+CLOUD_BUCKET_RE = re.compile(
+    r"\b(?:[a-z0-9.\-]+\.s3[.\-][a-z0-9\-]*\.?amazonaws\.com"
+    r"|s3://[a-z0-9.\-]{3,}"
+    r"|storage\.googleapis\.com/[a-z0-9._\-]+"
+    r"|[a-z0-9.\-]+\.storage\.googleapis\.com"
+    r"|[a-z0-9]+\.blob\.core\.windows\.net)\b",
+    re.I,
+)
+
+
+def _shannon_entropy(s: str) -> float:
+    """Bits per character. A random key scores high (~5+), an English word or a
+    short numeric id scores low — the floor that de-noises GENERIC_SECRET_RE."""
+    if not s:
+        return 0.0
+    n = len(s)
+    return -sum((c / n) * math.log2(c / n) for c in Counter(s).values())
 REDIRECT_PARAM_NAMES = {"url", "redirect", "redirect_uri", "next", "return",
                         "returnurl", "return_to", "dest", "destination",
                         "continue", "goto", "r", "u"}
@@ -217,15 +281,31 @@ def analyze_item(item: dict[str, Any]) -> list[dict[str, Any]]:
              signal="stack trace / framework debug output in response",
              evidence=_snippet(body, m.start()))
 
-    # 3 — secrets in the body (redacted before storing).
+    # 3 — secrets in the body (redacted before storing). Report each DISTINCT
+    # provider once (a body can leak an AWS key and a Stripe key — merge dedup
+    # keys on the signal, so distinct types become distinct rows).
+    matched_secrets: list[str] = []
     for label, rx in SECRET_RES:
         sm = rx.search(body)
         if sm:
+            matched_secrets.append(sm.group(0))
             cand(type="secret-exposure", param="", severity_hint="high",
                  confidence="firm",
                  signal=f"{label} pattern in response body",
                  evidence=f"{label}: {_redact(sm.group(0))}")
-            break
+    # 3b — generic keyword+value fallback, entropy-gated, skipping any value a
+    # prefixed rule already caught. One hit per item is enough to flag it.
+    for gm in GENERIC_SECRET_RE.finditer(body):
+        val = gm.group(1)
+        if any(val in s or s in val for s in matched_secrets):
+            continue
+        if _shannon_entropy(val) < GENERIC_SECRET_ENTROPY_MIN:
+            continue
+        cand(type="secret-exposure", param="", severity_hint="high",
+             confidence="tentative",
+             signal="high-entropy secret-like value in a credential keyword context",
+             evidence=f"generic: {_redact(val)}")
+        break
 
     # 4 — reflected input: param value echoed verbatim into an HTML/JS body.
     if is_html or "javascript" in ctype:
@@ -303,6 +383,24 @@ def analyze_item(item: dict[str, Any]) -> list[dict[str, Any]]:
                  confidence="tentative",
                  signal="object id in path on an authenticated JSON response",
                  evidence=f"path: {path[:120]}")
+
+    # 10 — internal/private IP leaked in the body: topology disclosure + SSRF
+    # target hints (169.254.169.254 = cloud metadata).
+    m = INTERNAL_IP_RE.search(body)
+    if m:
+        cand(type="intel-disclosure", param="", severity_hint="low",
+             confidence="tentative",
+             signal="internal/private IP address in response body",
+             evidence=_snippet(body, m.start()))
+
+    # 11 — cloud storage bucket URL in the body: worth checking for public listing
+    # / misconfigured ACLs out of band.
+    m = CLOUD_BUCKET_RE.search(body)
+    if m:
+        cand(type="intel-disclosure", param="", severity_hint="info",
+             confidence="tentative",
+             signal="cloud storage bucket URL in response body",
+             evidence=_snippet(body, m.start()))
 
     return out
 

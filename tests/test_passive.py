@@ -50,6 +50,52 @@ class TestDetectors:
         assert "AKIAIOSFODNN7EXAMPLE" not in sec[0]["evidence"]
         assert "aws_access_key" in sec[0]["evidence"]
 
+    def test_secret_multiple_providers(self):
+        # A body leaking two distinct provider tokens → two distinct rows.
+        resp = ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                "{\"aws\":\"AKIAIOSFODNN7EXAMPLE\","
+                "\"gh\":\"ghp_0123456789abcdefghijklmnopqrstuvwxyz\"}")
+        c = passive.analyze_item(item(response=resp, url="https://t.test/cfg"))
+        labels = {x["evidence"].split(":")[0] for x in c if x["type"] == "secret-exposure"}
+        assert "aws_access_key" in labels
+        assert "github_pat" in labels
+        # never verbatim
+        assert "ghp_0123456789abcdefghijklmnopqrstuvwxyz" not in str(c)
+
+    def test_stripe_live_key(self):
+        # Assembled from fragments so this test file carries no literal
+        # live-key-shaped string (keeps secret scanners from flagging it).
+        stripe = "sk_" + "live_" + ("abcdefgh" * 3)  # sk_live_ + 24 chars
+        resp = ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+                "{\"k\":\"" + stripe + "\"}")
+        c = passive.analyze_item(item(response=resp, url="https://t.test/cfg"))
+        assert any(x["type"] == "secret-exposure" and "stripe_live_key" in x["evidence"]
+                   for x in c)
+
+    def test_generic_secret_entropy_gate(self):
+        # High-entropy value in a keyword context → flagged.
+        hi = ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+              "{\"api_key\":\"Zx9Qw3Vb7Kp2Lm8Rt4Nf6Hs1Gd5Jy0\"}")
+        c = passive.analyze_item(item(response=hi, url="https://t.test/cfg"))
+        assert any(x["type"] == "secret-exposure" and "generic" in x["evidence"] for x in c)
+        # Low-entropy value in the same context → NOT flagged (de-noised).
+        lo = ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+              "{\"password\":\"aaaaaaaaaaaaaaaaaaaaaaaa\"}")
+        c2 = passive.analyze_item(item(response=lo, url="https://t.test/cfg"))
+        assert not any("generic" in x.get("evidence", "") for x in c2)
+
+    def test_internal_ip_disclosure(self):
+        resp = ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<html>upstream: 169.254.169.254 db at 10.0.3.14</html>")
+        c = passive.analyze_item(item(response=resp, url="https://t.test/status"))
+        assert any(x["type"] == "intel-disclosure" and "IP" in x["signal"] for x in c)
+
+    def test_cloud_bucket_disclosure(self):
+        resp = ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                "<html>img https://my-assets.s3.amazonaws.com/logo.png</html>")
+        c = passive.analyze_item(item(response=resp, url="https://t.test/"))
+        assert any(x["type"] == "intel-disclosure" and "bucket" in x["signal"] for x in c)
+
     def test_reflection(self):
         payload = "canary123"
         resp = RESP_HTML.format(body=f"you searched {payload}")
