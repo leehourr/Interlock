@@ -207,31 +207,43 @@ async def http_get(url: str) -> str:
 # connection to Burp's MCP server in .mcp.json.
 
 
-def _spotlight(result: dict[str, Any]) -> str:
+def _spotlight(result: dict[str, Any], tool: str = "") -> str:
     body = json.dumps(result.get("content", result)).encode("utf-8", errors="replace")
     wrapped, quarantined = safety.spotlight_wrap(body)
+    if quarantined:
+        safety.audit("quarantine", tool=tool, bytes=len(body))
     tag = "QUARANTINED" if quarantined else "OK"
     return f"[{tag}] " + wrapped.decode("utf-8", errors="replace")
 
 
-def _gate_target(targetHostname: str, targetPort: int) -> str | None:
+def _gate_target(targetHostname: str, targetPort: int, tool: str = "") -> str | None:
     """Scope + port gate shared by every traffic tool. Returns a BLOCKED
-    message, or None when the call may proceed."""
+    message, or None when the call may proceed. Every rejection is audited."""
     try:
         safety.check_host_in_scope(targetHostname)
     except safety.SafetyBlock as e:
+        safety.audit("scope_block", tool=tool, host=targetHostname,
+                     port=targetPort, reason=str(e))
         return f"BLOCKED: {e}"
     if isinstance(targetPort, bool) or not isinstance(targetPort, int) or not 1 <= targetPort <= 65535:
+        safety.audit("scope_block", tool=tool, host=targetHostname,
+                     port=targetPort, reason="invalid targetPort")
         return f"BLOCKED: invalid targetPort {targetPort!r}"
     return None
 
 
 async def _forward(tool: str, args: dict[str, Any]) -> str:
+    # Record the fire of any gated, mutating traffic tool — it reached here only
+    # after passing the scope gate, so the line is proof the gate let it through.
+    if safety.requires_hitl(tool):
+        safety.audit("tool_fire", tool=tool,
+                     host=args.get("targetHostname"), port=args.get("targetPort"))
     try:
         result = await upstream_call(tool, args)
     except Exception as e:
+        safety.audit("upstream_error", tool=tool, reason=str(e)[:200])
         return f"UPSTREAM ERROR: {e}"
-    return _spotlight(result)
+    return _spotlight(result, tool=tool)
 
 
 @_tool("send_http1_request")
@@ -246,7 +258,7 @@ async def send_http1_request(
     the engagement identity header is injected, and the response is capped and
     spotlight-wrapped. `content` is the full raw request (CRLF or LF).
     """
-    if blocked := _gate_target(targetHostname, targetPort):
+    if blocked := _gate_target(targetHostname, targetPort, "send_http1_request"):
         return blocked
     return await _forward("send_http1_request", {
         "content": safety.inject_identity_into_raw(content),
@@ -272,7 +284,7 @@ async def send_http2_request(
     (Burp adds the ':' prefix); headers is a name→value map — never put headers
     in requestBody. Identity header added; response spotlight-wrapped.
     """
-    if blocked := _gate_target(targetHostname, targetPort):
+    if blocked := _gate_target(targetHostname, targetPort, "send_http2_request"):
         return blocked
     hdrs = dict(headers or {})
     name, value = safety.IDENTITY_HEADER_NAME, safety.IDENTITY_HEADER_VALUE
@@ -296,7 +308,7 @@ async def create_repeater_tab(
     from the GUI). PER-CALL HITL. Scope-gated: the tab can only target an
     in-scope host; identity header injected.
     """
-    if blocked := _gate_target(targetHostname, targetPort):
+    if blocked := _gate_target(targetHostname, targetPort, "create_repeater_tab"):
         return blocked
     return await _forward("create_repeater_tab", {
         "tabName": tabName or None,
@@ -315,7 +327,7 @@ async def send_to_intruder(
     starts the attack in the GUI). PER-CALL HITL. Scope-gated; identity header
     injected.
     """
-    if blocked := _gate_target(targetHostname, targetPort):
+    if blocked := _gate_target(targetHostname, targetPort, "send_to_intruder"):
         return blocked
     return await _forward("send_to_intruder", {
         "tabName": tabName or None,
@@ -700,6 +712,7 @@ async def write_report(filename: str, content: str) -> str:
             str(safety.REPORTS_ROOT / filename)
         )
     except safety.SafetyBlock as e:
+        safety.audit("report_block", filename=filename, reason=str(e))
         return f"BLOCKED: {e}"
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -748,6 +761,8 @@ async def start_engagement(
     )
     if not result.startswith("BLOCKED"):
         safety.load_scope(hosts)
+        safety.audit("scope_load", engagement=slug, client=client,
+                     hosts=sorted(safety.SCOPE_HOSTS), event_src="start_engagement")
         # Identity header is NOT auto-set — it must be filled in
         # engagement.yaml and confirmed with the client before load.
         # read_engagement / /pentest-resume will pick it up.
@@ -766,6 +781,8 @@ async def read_engagement(engagement: str) -> str:
     hosts = (data.get("scope") or {}).get("hosts") or []
     if hosts:
         safety.load_scope(hosts)
+        safety.audit("scope_load", engagement=engagement,
+                     hosts=sorted(safety.SCOPE_HOSTS), event_src="read_engagement")
     ident = data.get("identity") or {}
     try:
         safety.load_identity(ident.get("header_name"), ident.get("header_value"))
@@ -816,6 +833,7 @@ async def load_scope(engagement: str) -> str:
     if not hosts:
         return "BLOCKED: no scope.hosts in engagement.yaml"
     safety.load_scope(hosts)
+    safety.audit("scope_load", engagement=engagement, hosts=sorted(safety.SCOPE_HOSTS))
     return f"scope loaded: {sorted(safety.SCOPE_HOSTS)}"
 
 

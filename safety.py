@@ -6,12 +6,20 @@ Lean v3 5-control spine:
   (3) Response sanitize + cap ~8KB + spotlight/quarantine suspicious bodies
   (4) HITL tiers (handled in server.py; thresholds defined here)
   (5) Report-write prefix confinement (only paths under REPORTS_ROOT)
+
+Cross-cutting: an append-only, hash-chained audit log (control 6, see audit()
+at the foot of this file) records every decision the five controls make, so the
+operator can prove at debrief what the harness did against the client estate.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 # ---- Configure per engagement ----------------------------------------------
@@ -247,3 +255,105 @@ def spotlight_wrap(body: bytes) -> tuple[bytes, bool]:
         + b"\n</untrusted-tool-output>",
         False,
     )
+
+
+# ---- (6) Append-only, hash-chained audit log -------------------------------
+# Every safety-gate decision the harness makes — a scope rejection, a gated
+# tool firing, a quarantined response, a report-path escape — is appended as
+# one JSON line. Each line carries chain = sha256(prev_chain + canonical_record),
+# so deleting or editing any past line breaks the chain from that point on and
+# verify_audit() reports exactly where. This is tamper-EVIDENT, not tamper-proof:
+# an attacker with write access can rewrite the whole file and recompute every
+# hash. It exists so the operator can prove, at debrief, what the harness did
+# and did not do against the client's estate — the evidence trail a manual
+# tester keeps by hand, kept automatically.
+AUDIT_LOG_NAME = "audit.jsonl"
+_AUDIT_GENESIS = "0" * 64
+
+
+def _audit_path() -> Path:
+    """Resolved at call time (not import) so tests can repoint REPORTS_ROOT."""
+    return REPORTS_ROOT / AUDIT_LOG_NAME
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _canonical(rec: dict[str, Any]) -> str:
+    """Deterministic serialization used for the hash (sorted keys, no chain)."""
+    return json.dumps(rec, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _last_chain(path: Path) -> str:
+    """Chain hash of the final record, or genesis if the log is empty/absent."""
+    if not path.exists():
+        return _AUDIT_GENESIS
+    try:
+        last = b""
+        with path.open("rb") as fh:
+            for line in fh:
+                if line.strip():
+                    last = line
+        if last:
+            return json.loads(last).get("chain", _AUDIT_GENESIS)
+    except (OSError, ValueError):
+        pass
+    return _AUDIT_GENESIS
+
+
+def audit(event: str, **fields: Any) -> None:
+    """Append one tamper-evident record to the engagement audit log.
+
+    `event` is a short slug (scope_block, tool_fire, quarantine, report_block,
+    scope_load, ...); `fields` carry the specifics (tool, host, port, reason).
+    Best-effort by design: auditing must never take down the gated call it is
+    recording, so every failure is swallowed.
+    """
+    try:
+        path = _audit_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        prev = _last_chain(path)
+        rec: dict[str, Any] = {"ts": _now_iso(), "event": event, **fields}
+        rec["chain"] = hashlib.sha256(
+            (prev + _canonical(rec)).encode("utf-8")
+        ).hexdigest()
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def verify_audit(path: Path | None = None) -> dict[str, Any]:
+    """Re-walk the chain and report the first break, if any.
+
+    Returns {ok, records, ...}. ok=False carries broken_at (1-based line) and a
+    reason. An operator runs this at debrief: `interlock verify-audit`.
+    """
+    p = path or _audit_path()
+    if not p.exists():
+        return {"ok": True, "records": 0, "note": "no audit log yet"}
+    prev = _AUDIT_GENESIS
+    n = 0
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        return {"ok": False, "records": 0, "reason": f"cannot read log: {exc}"}
+    for lineno, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            return {"ok": False, "records": n, "broken_at": lineno,
+                    "reason": "unparseable JSON line"}
+        chain = rec.pop("chain", None)
+        expect = hashlib.sha256(
+            (prev + _canonical(rec)).encode("utf-8")
+        ).hexdigest()
+        if chain != expect:
+            return {"ok": False, "records": n, "broken_at": lineno,
+                    "reason": "chain mismatch — line edited, inserted, or removed"}
+        prev = chain
+        n += 1
+    return {"ok": True, "records": n}

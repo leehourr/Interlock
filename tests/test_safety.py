@@ -6,6 +6,7 @@ how edge cases behave.
 """
 from __future__ import annotations
 
+import json
 
 import pytest
 
@@ -218,3 +219,76 @@ class TestHostOf:
     def test_bad_input_returns_none_or_empty(self):
         """urlparse is lenient — we only require: anything non-truthy on garbage."""
         assert not safety.host_of("")
+
+
+# ---------------------------------------------------------------------------
+# (6) Append-only, hash-chained audit log
+# ---------------------------------------------------------------------------
+
+
+class TestAuditLog:
+    @pytest.fixture(autouse=True)
+    def _tmp_reports(self, tmp_path, monkeypatch):
+        """Point the audit log at an isolated tmp dir for every test here."""
+        monkeypatch.setattr(safety, "REPORTS_ROOT", tmp_path)
+        yield
+
+    def test_append_creates_log_and_chains(self, tmp_path):
+        safety.audit("scope_load", hosts=["a.example.com"])
+        safety.audit("tool_fire", tool="send_http1_request", host="a.example.com")
+        log = tmp_path / safety.AUDIT_LOG_NAME
+        assert log.exists()
+        lines = [l for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
+        assert len(lines) == 2
+        rec0, rec1 = json.loads(lines[0]), json.loads(lines[1])
+        assert rec0["event"] == "scope_load"
+        assert rec1["event"] == "tool_fire" and rec1["tool"] == "send_http1_request"
+        # Both carry a 64-hex chain, and they differ (chain depends on prev).
+        assert len(rec0["chain"]) == 64 and len(rec1["chain"]) == 64
+        assert rec0["chain"] != rec1["chain"]
+
+    def test_verify_clean_chain(self, tmp_path):
+        for i in range(5):
+            safety.audit("tool_fire", tool="send_http1_request", seq=i)
+        report = safety.verify_audit()
+        assert report["ok"] is True
+        assert report["records"] == 5
+
+    def test_verify_empty_when_no_log(self):
+        report = safety.verify_audit()
+        assert report["ok"] is True
+        assert report["records"] == 0
+
+    def test_detects_edited_line(self, tmp_path):
+        for i in range(4):
+            safety.audit("scope_block", tool="send_http2_request", host=f"h{i}.example.com")
+        log = tmp_path / safety.AUDIT_LOG_NAME
+        lines = log.read_text(encoding="utf-8").splitlines()
+        # Tamper: flip a field in the 2nd record but keep its (now-stale) chain.
+        rec = json.loads(lines[1])
+        rec["host"] = "attacker.example.com"
+        lines[1] = json.dumps(rec, ensure_ascii=False)
+        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        report = safety.verify_audit()
+        assert report["ok"] is False
+        assert report["broken_at"] == 2
+
+    def test_detects_deleted_line(self, tmp_path):
+        for i in range(4):
+            safety.audit("tool_fire", tool="send_to_intruder", seq=i)
+        log = tmp_path / safety.AUDIT_LOG_NAME
+        lines = log.read_text(encoding="utf-8").splitlines()
+        del lines[1]  # remove the 2nd record entirely
+        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        report = safety.verify_audit()
+        assert report["ok"] is False
+        # The record formerly 3rd now sits at line 2 and its prev-chain is wrong.
+        assert report["broken_at"] == 2
+
+    def test_audit_never_raises(self, monkeypatch):
+        """A broken log path must not propagate — auditing is best-effort."""
+        def boom(*a, **k):
+            raise OSError("disk full")
+        monkeypatch.setattr(safety.Path, "mkdir", boom)
+        # Must swallow, not raise.
+        safety.audit("tool_fire", tool="send_http1_request")
