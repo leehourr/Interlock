@@ -57,7 +57,24 @@ need only the Python deps + a running Burp. The Go CLIs are additive.
   Codex has no slash commands — drive the phase workflow from the sections below
   (or `codex mcp add`). This `AGENTS.md` is read into first-turn context (cap
   ~32 KB).
-- **Any MCP harness:** point it at `python server.py` over stdio.
+- **Cursor:** add to `~/.cursor/mcp.json` (global) or project `.cursor/mcp.json`:
+  ```json
+  {
+    "mcpServers": {
+      "interlock": {
+        "command": "interlock-stdio",
+        "env": { "BURP_MCP_HTTP": "http://127.0.0.1:9876/mcp" }
+      }
+    }
+  }
+  ```
+  No slash commands — drive the phase workflow from the sections below.
+- **Cline (VS Code):** same JSON shape in `cline_mcp_settings.json` (via the
+  Cline MCP settings UI). Requires `interlock-stdio` on PATH (`pip install -e .`).
+- **Claude Desktop:** same `mcpServers` block in `claude_desktop_config.json`.
+- **Any MCP harness:** point it at `interlock-stdio` (after `pip install -e .`),
+  or `python server.py`, over stdio. If `interlock-stdio` is not on PATH, use
+  `command: "python"`, `args: ["/abs/path/to/Interlock/server.py"]`.
 
 ## The safety spine — mandatory for any agent driving this
 

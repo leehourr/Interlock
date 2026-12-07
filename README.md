@@ -150,8 +150,49 @@ in the plugin dir, or launch via `uv`), a running Burp with the PortSwigger MCP
 extension at `127.0.0.1:9876`, and — optionally — the Go CLIs below for the
 scanner-depth passes. Core MCP tools work without the Go CLIs.
 
-Other harness? See [AGENTS.md](AGENTS.md) for the Codex / Cursor / Cline brief
-and the mandatory safety-spine rules.
+Other harness? See the section below, and [AGENTS.md](AGENTS.md) for the full
+cross-harness brief and the mandatory safety-spine rules.
+
+---
+
+## Install in other MCP clients (Cursor, Codex, Cline, …)
+
+Interlock is two things: a **transport-standard MCP server** (`interlock-stdio`)
+and a Claude Code **plugin wrapper** (the `/pentest-*` slash commands, hooks,
+skills). Only the wrapper is Claude Code-specific — that's why
+`claude plugin marketplace add` is a Claude Code command. **Any MCP client can run
+the server** and gets all 22 tools and the full safety spine; it just drives the
+six-phase workflow from [AGENTS.md](AGENTS.md) instead of slash commands.
+
+One-time: `pip install -e .` (registers `interlock-stdio` on PATH) and a running
+Burp with the MCP extension. Then register the server in your client:
+
+| Client | Config file | Key |
+|--------|-------------|-----|
+| Cursor | `~/.cursor/mcp.json` (or project `.cursor/mcp.json`) | `mcpServers.interlock` |
+| Codex | `~/.codex/config.toml` (or `codex mcp add`) | `[mcp_servers.interlock]` |
+| Cline (VS Code) | `cline_mcp_settings.json` | `mcpServers.interlock` |
+| Claude Desktop | `claude_desktop_config.json` | `mcpServers.interlock` |
+| Any stdio MCP client | its own MCP config | `command: interlock-stdio` |
+
+`mcp.json`-style clients (Cursor, Cline, Claude Desktop):
+
+```json
+{
+  "mcpServers": {
+    "interlock": {
+      "command": "interlock-stdio",
+      "env": { "BURP_MCP_HTTP": "http://127.0.0.1:9876/mcp" }
+    }
+  }
+}
+```
+
+No `pip install`? Use `"command": "python", "args": ["/abs/path/to/Interlock/server.py"]`
+instead. For the Codex `config.toml` block, see [AGENTS.md](AGENTS.md).
+
+Non-Claude-Code clients get the tools + safety spine, **not** the `/pentest-*`
+slash commands — follow the six-phase workflow in [AGENTS.md](AGENTS.md).
 
 ---
 
