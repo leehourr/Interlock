@@ -1,6 +1,6 @@
 # Privacy Policy — Interlock
 
-_Last updated: 2026-12-06_
+_Last updated: 2026-12-07_
 
 Interlock is a locally run plugin. It has no servers, accounts, or backend of
 its own, and its author receives no data from it.
@@ -32,6 +32,13 @@ Everything is stored locally under `reports/<engagement>/` on your machine:
 engagement state, request logs, replay snapshots, and findings. Request logs
 and replay snapshots strip authentication headers (`Authorization`, `Cookie`,
 `Set-Cookie`, `X-API-Key`, `X-Auth-Token`, `Proxy-Authorization`).
+
+Interlock also writes an append-only audit log, `audit.jsonl`, recording each
+safety-gate decision: the event type, the tool name, the target host and port,
+and the reason a call was blocked. It stores these decision records only — no
+request or response bodies and no authentication material — and, like
+everything else, never leaves your machine. `interlock verify-audit` checks its
+integrity.
 
 Interlock never deletes or uploads this data. You control retention: delete the
 `reports/` folder when an engagement ends, in line with your client agreement.

@@ -56,6 +56,7 @@ Every tool call — MCP or free-stack Bash — passes through `safety.py`:
 | Confinement | All writes forced under `reports/` with path-traversal block |
 | Auth scrub | Strips `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `X-Auth-Token` from the JSONL log |
 | Identity | Injects a unique `X-Pentest-ID: <company>/<slug>/<yyyy-mm-dd>` header on every outbound call so client blue teams can filter us out of SIEM/WAF |
+| Audit log | Appends every gate decision (scope block, gated fire, quarantine, report-path reject, scope load) as one hash-chained JSON line to `reports/<slug>/audit.jsonl`. `interlock verify-audit` re-walks the chain and reports any edit / insert / delete — tamper-evident proof of what the harness decided |
 
 ### Scope containment — defence in depth
 
@@ -114,6 +115,10 @@ Full disclosure of everything the plugin does on your machine and network.
 - Request logs and replay snapshots strip `Authorization`, `Cookie`,
   `Set-Cookie`, `X-API-Key`, `X-Auth-Token` and `Proxy-Authorization` headers.
   Finding files contain whatever the agent writes in them — review before sharing.
+- `audit.jsonl` — an append-only, hash-chained log of every safety-gate
+  decision (event, tool, target host/port, block reason). It records
+  *decisions*, not traffic: no request/response bodies, no auth material.
+  Verify its integrity with `interlock verify-audit`.
 
 See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
 
@@ -233,7 +238,7 @@ Surface map (endpoints, auth boundary, hidden params, threat model). Passive onl
   - `katana -headless -system-chrome` second pass for JS-rendered SPA routes
   - **Param Miner** (BApp, GUI handoff) for hidden headers / cache-key params
   - Burp proxy history reads via `get_proxy_http_history_regex` for passive endpoint discovery
-  - `passive_scan_history` — read-only passive hook over proxy history; auto-flags reflected input, SQL errors, leaked secrets, weak cookies, missing headers, CORS, open-redirect, IDOR-shaped URLs into `verify_queue` (de-duplicated, incremental — safe to re-run after each browse)
+  - `passive_scan_history` — read-only passive hook over proxy history; auto-flags reflected input, SQL errors, leaked secrets (~26 provider token formats + entropy-gated generic + internal-IP + cloud-bucket disclosure), weak cookies, missing headers, CORS, open-redirect, IDOR-shaped URLs into `verify_queue` (de-duplicated, incremental — safe to re-run after each browse)
 - **Writes:** `verify_queue`, threat-model notes in `engagement.yaml`
 
 ### 2 · Auth — `/pentest-auth <slug>`
@@ -342,7 +347,7 @@ by writing engagement memory to disk as we go, so a fresh Claude Code session
 (or a fresh Burp install on a different laptop) can resume mid-engagement with
 `/pentest-resume <slug>`. Nothing lives only in Burp's RAM.
 
-Four artefacts, all under `reports/<slug>/`:
+Five artefacts, all under `reports/<slug>/`:
 
 | File | Writer | What it holds | Why |
 |------|--------|---------------|-----|
@@ -350,6 +355,7 @@ Four artefacts, all under `reports/<slug>/`:
 | `YYYY-MM-DD-requests.jsonl` | `log_request` | Full request + response bytes (capped at 8 KB per side), scope-checked, auth-scrubbed, timestamped | Daily append-only trace of every call Claude explicitly logged. Rehydration source for `replay_history` when upstream proxy-history truncates. |
 | `YYYY-MM-DD-<sev>-<slug>.md` | `save_finding` | One markdown file per finding, fixed section order (Summary / Repro / Evidence / Impact [Technical + Business] / Remediation / References) | Findings survive the engagement independently of Burp. `/pentest-report` assembles these into the EN draft. |
 | `replay-YYYY-MM-DD.jsonl` | `checkpoint_history` → `replay_history` | Snapshot of Burp's proxy history (scope-filtered, auth-scrubbed, full raw bytes up to upstream's 5000-char per-item cap), with flags where truncation hit | Lets us re-fire a prior session's traffic on a fresh Burp install via `send_http1_request`, rewriting auth headers from a fresh login. Pro's Session Handling Rules collapse to this + `inject_auth`. |
+| `audit.jsonl` | `safety.audit` (every gate) | One hash-chained JSON line per gate decision — scope block, gated fire, quarantine, report-path reject, scope load (event, tool, host, port, reason). No bodies, no auth material. | Tamper-evident record of what the harness *decided*. `interlock verify-audit` re-walks the chain (`chain = sha256(prev + line)`) and reports the first break. The evidence trail a manual tester keeps by hand, kept automatically. |
 
 **State write cadence:** phase skills write back on three events — phase open
 (status → `in_progress`), checkpoint moments (finding filed, queue updated),
@@ -379,11 +385,11 @@ with `/pentest-start`.
 ## Repo layout
 
 - `server.py` — stdio MCP server; proxies to upstream Burp MCP over streamable HTTP (SSE fallback)
-- `safety.py` — safety spine (scope, HITL, quarantine, confinement, auth scrub, identity injection)
+- `safety.py` — safety spine (scope, HITL, quarantine, confinement, auth scrub, identity injection, append-only hash-chained audit log)
 - `persist.py` — JSONL request log + markdown finding writer + engagement state + shared `verify_queue` dedupe sink (`merge_verify_queue`, `read_verify_queue`)
 - `passive.py` — read-only passive hook (`passive_scan_history`); nine detectors over proxy history → `verify_queue`, incremental via a fingerprint watermark
 - `triage.py` — Nuclei false-positive + noise filter (`triage_nuclei`); noise denylist + info-floor + cross-scan dedupe → `verify_queue`
-- `cli.py` — `interlock install-skills`
+- `cli.py` — `interlock install-skills` + `interlock verify-audit` (re-walks the audit-log hash chain, reports tampering)
 - `tools/diff_fuzz.py` — Community-edition Backslash-Powered Scanner stand-in; also the `behavior_analysis` engine (`--probes-file` for behavioural value pairs)
 - `tools/ws_probe.py` — scope-checked, capped WebSocket client (MCP tool `ws_probe`); Burp exposes no WebSocket MCP primitive
 - `.claude/commands/` — the six `/pentest-*` slash commands (recon / auth / access / inject / roundout / report)

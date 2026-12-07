@@ -23,6 +23,11 @@ within 30 days for confirmed issues.
 - Prompt-injection paths that evade response wrapping or quarantine tagging.
 - Path traversal out of `reports/`, or leakage of credentials into stored
   logs or snapshots.
+- Audit-log integrity: any way to edit, reorder, or remove entries in
+  `reports/<slug>/audit.jsonl` that `interlock verify-audit` fails to detect,
+  or a gate decision that is never recorded. (The log is tamper-*evident*, not
+  tamper-proof — a full rewrite with recomputed hashes by someone with write
+  access is expected and out of scope; a kept off-host copy is the backstop.)
 
 ## Out of scope
 
