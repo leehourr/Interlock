@@ -20,7 +20,7 @@ the harness never reaches a host the operator did not explicitly put in scope.
 
 Report privately through GitHub's private vulnerability reporting:
 **Security → Report a vulnerability** on
-<https://github.com/leehourr/Interlock/security>.
+<https://github.com/leehourr/interlock-pentest/security>.
 
 Please do not open a public issue for security problems. Include the version or
 commit, the steps to reproduce, and the impact you observed.

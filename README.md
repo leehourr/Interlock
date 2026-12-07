@@ -1,4 +1,4 @@
-<!-- mcp-name: io.github.leehourr/interlock -->
+<!-- mcp-name: io.github.leehourr/interlock-pentest -->
 
 # Interlock — MCP pentest harness
 
@@ -141,7 +141,7 @@ the targets; you do, under your own rules of engagement. Direct-to-target probes
 ## Install as a Claude Code plugin
 
 ```bash
-claude plugin marketplace add leehourr/Interlock
+claude plugin marketplace add leehourr/interlock-pentest
 claude plugin install interlock@leehourr
 ```
 
@@ -207,7 +207,7 @@ slash commands; that needs the planned move to an `interlock/` package.
 
 ```bash
 # 1. Clone
-git clone https://github.com/leehourr/Interlock.git
+git clone https://github.com/leehourr/interlock-pentest.git
 cd Interlock
 
 # 2. Install Python package (registers interlock-stdio + interlock on PATH)

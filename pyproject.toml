@@ -59,10 +59,10 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/leehourr/Interlock"
-Repository = "https://github.com/leehourr/Interlock"
-Issues = "https://github.com/leehourr/Interlock/issues"
-"Security Policy" = "https://github.com/leehourr/Interlock/security"
+Homepage = "https://github.com/leehourr/interlock-pentest"
+Repository = "https://github.com/leehourr/interlock-pentest"
+Issues = "https://github.com/leehourr/interlock-pentest/issues"
+"Security Policy" = "https://github.com/leehourr/interlock-pentest/security"
 
 [project.scripts]
 interlock-stdio = "server:main"

@@ -50,5 +50,5 @@ Interlock is a professional security tool and is not intended for anyone under 1
 ## Contact
 
 Questions about this policy: open an issue at
-<https://github.com/leehourr/Interlock/issues>. Security vulnerabilities: see
+<https://github.com/leehourr/interlock-pentest/issues>. Security vulnerabilities: see
 [SECURITY.md](SECURITY.md).
