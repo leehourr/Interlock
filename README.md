@@ -16,11 +16,11 @@ auth-scrub enforced on every call.
 > inherited from Burp — a web proxy only ever sees HTTP(S). For whole-estate
 > autonomous coverage, reach for a different class of tool.
 
-It rides *inside* your agent harness (Claude Code, Codex, Cline, Cursor) as an
-**MCP plugin** — server + slash-command skills + hooks — adding the tools and the
-methodology without replacing the agent. The name says the thesis: a safety
-**interlock** on an attack engine — nothing fires until the scope and
-human-in-the-loop conditions are met.
+Drop it into Claude Code, Codex, Cline, or Cursor as an **MCP plugin** — server,
+slash-command skills, hooks — and your agent picks up the tools and the
+methodology without handing off the wheel. Hence the name: a safety **interlock**
+on an attack engine — nothing fires until scope and human-in-the-loop conditions
+are met.
 
 > **Safe probes only.** Every phase skill is written to **verify, not exploit** —
 > single-request checks, canary-based SSRF (interactsh), reflected-XSS markers

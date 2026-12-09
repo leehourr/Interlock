@@ -14,10 +14,10 @@ human-in-the-loop approval, and auth-scrubbing enforced on **every** call.
 > auditing the cloud account is not. The boundary is inherited from Burp — a web
 > proxy only sees HTTP(S).
 
-It rides *inside* your agent (Claude Code, Codex, Cline, Cursor) as an MCP
-server, adding the tools and the methodology without replacing the agent. The
-name is the thesis: a safety **interlock** on an attack engine — nothing fires
-until the scope and human-in-the-loop conditions are met.
+Drop it into Claude Code, Codex, Cline, or Cursor as an MCP server, and your
+agent picks up the tools and the methodology without handing off the wheel. Hence
+the name: a safety **interlock** on an attack engine — nothing fires until scope
+and human-in-the-loop conditions are met.
 
 > **Verify, don't exploit.** Every phase is written for safe probes —
 > single-request checks, canary-based SSRF, reflected-XSS markers that don't
