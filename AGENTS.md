@@ -15,6 +15,13 @@ engagement state) and a **workflow** (six web-pentest phases), and it enforces a
 **safety spine** on everything that touches a target. The driving agent (you)
 supplies the reasoning; Interlock supplies the gated capabilities.
 
+**Scope boundary — web applications only.** Interlock tests the HTTP/S
+application layer through Burp (the OWASP web surface). It does **not** do
+network/port scanning, infrastructure, Active Directory, cloud-configuration /
+posture auditing, or binary analysis. A web app hosted in the cloud is in scope;
+auditing the cloud account is not. This boundary is inherited from Burp — a web
+proxy only ever sees HTTP(S) — so it is structural, not a roadmap gap.
+
 It does **not** run a model, hold an API key, or run an agent loop — your agent
 harness (Claude Code, Codex) does that. Interlock rides inside it and only
 answers tool calls.

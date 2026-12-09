@@ -1,11 +1,20 @@
 <!-- mcp-name: io.github.leehourr/interlock-pentest -->
 
-# Interlock — MCP pentest harness
+# Interlock — MCP web-app pentest harness
 
 **Interlock is an engagement harness** — it straps Burp and an open-source
 scanner stack (Katana · Nuclei · interactsh · diff_fuzz) into one controlled rig
 and drives them through a six-phase web-app engagement, with scope, HITL, and
 auth-scrub enforced on every call.
+
+> **Scope: web applications only.** Interlock tests the HTTP/S application layer
+> through Burp — the OWASP web surface (injection, auth, access control,
+> client-side, misconfiguration). It is **not** a network/port scanner, and does
+> **not** cover infrastructure, Active Directory, cloud-configuration / posture
+> auditing, or binary analysis. A web app hosted in the cloud is in scope;
+> auditing the cloud account that hosts it is not. The breadth boundary is
+> inherited from Burp — a web proxy only ever sees HTTP(S). For whole-estate
+> autonomous coverage, reach for a different class of tool.
 
 It rides *inside* your agent harness (Claude Code, Codex, Cline, Cursor) as an
 **MCP plugin** — server + slash-command skills + hooks — adding the tools and the

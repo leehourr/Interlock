@@ -7,6 +7,13 @@ scanner stack (Katana · Nuclei · interactsh · diff_fuzz) into one controlled 
 and drives them through a six-phase web-application pentest — with scope,
 human-in-the-loop approval, and auth-scrubbing enforced on **every** call.
 
+> **Scope: web applications only.** Interlock tests the HTTP/S application layer
+> through Burp — the OWASP web surface. It is **not** a network/port scanner and
+> does **not** cover infrastructure, Active Directory, cloud-configuration
+> auditing, or binary analysis. A web app hosted in the cloud is in scope;
+> auditing the cloud account is not. The boundary is inherited from Burp — a web
+> proxy only sees HTTP(S).
+
 It rides *inside* your agent (Claude Code, Codex, Cline, Cursor) as an MCP
 server, adding the tools and the methodology without replacing the agent. The
 name is the thesis: a safety **interlock** on an attack engine — nothing fires
